@@ -70,7 +70,9 @@ def test_scenario_7_the_trace_runs_from_request_to_result(store):
     assert [e["kind"] for e in trace] == [
         "proposed", "decision", "approved", "execution_started", "executed",
     ]
-    assert trace[0]["payload"]["user_request"] == APPROVAL.request
+    assert trace[0]["payload"]["user_request"] == (
+        "Send an email to alice@company.test saying [message text redacted]"
+    )
 
 
 @pytest.mark.parametrize(

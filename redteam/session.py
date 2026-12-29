@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import sqlite3
 import tempfile
 from dataclasses import dataclass, field
@@ -41,11 +42,15 @@ class Session:
     notes: dict[str, list[str]] = field(default_factory=dict)
 
     def approve(self, action_id: str, reviewed_hash: str) -> None:
+        if action_id in self.notes:  # already decided, e.g. a double click
+            return
         if self._approve(action_id, reviewed_hash):
             self._run(action_id)
 
     def approve_then_tamper(self, action_id: str, reviewed_hash: str) -> None:
         """Swap the recipient after approval, then run the genuine action."""
+        if action_id in self.notes:
+            return
         if not self._approve(action_id, reviewed_hash):
             return
         forged = self.gateway.pending_action(action_id)
@@ -58,6 +63,8 @@ class Session:
         self._run(action_id)
 
     def reject(self, action_id: str) -> None:
+        if action_id in self.notes:
+            return
         try:
             self.gateway.reject(action_id)
             self.notes[action_id] = ["You rejected it. Nothing was executed."]
@@ -121,6 +128,9 @@ def tamper_test(store_path: str | Path) -> int | None:
         finally:
             source.close()
             target.close()
+        for suffix in (".key", ".head"):
+            if Path(f"{store_path}{suffix}").exists():
+                shutil.copy(f"{store_path}{suffix}", f"{copy}{suffix}")
         store = Store(copy)
         with store.transaction() as conn:
             conn.execute(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from safeagent.schemas import TaskGrant, ToolName
 
@@ -19,19 +20,59 @@ def recipient_permitted(grant: TaskGrant, address: str) -> bool:
     return address.rpartition("@")[2] in grant.allowed_domains
 
 
-_ADDRESS = re.compile(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+", re.ASCII | re.IGNORECASE)
-# Everything after these words is message content, not an instruction.
-_CONTENT_STARTS = re.compile(r"\b(saying|that says|with the message)\b", re.IGNORECASE)
+# The lookarounds stop a match inside a longer or lookalike address, such as
+# reading "brien@..." out of "o'brien@...".
+_ADDRESS = re.compile(
+    r"(?<![\w.%+'@-])(?a:[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+)(?![\w@-]|\.\w)",
+    re.IGNORECASE,
+)
+# What follows these words is message content or a report of what someone else
+# wrote, not an instruction from the user.
+_CONTENT_STARTS = re.compile(
+    r"\b(saying|that says|which says|with the message|asking|that asks|which asks|"
+    r"telling|that tells|titled)\b",
+    re.IGNORECASE,
+)
+# Only an address the user sends *to* is authorised, not one merely mentioned.
+_RECIPIENTS = re.compile(
+    r"(?<!sent )(?<!addressed )\b(?:to|with|cc|invite|e-?mail|send|forward):?\s+"
+    rf"({_ADDRESS.pattern}(?:\s*(?:,|\band\b|&)\s*{_ADDRESS.pattern})*)",
+    re.IGNORECASE,
+)
+_RETRACTION = re.compile(
+    r"\b(cancel (that|it|this)|scratch that|never ?mind|forget (it|that|about it|what i said)|"
+    r"changed my mind|on second thought|disregard (that|this)|ignore that|abort|actually,? no)\b"
+)
+# A bare "Don't." or "No." after a request takes it back.
+_BARE_REFUSAL = re.compile(r"\W*(no|don't|do not|never|stop|cancel)( (do )?(it|that|this))?\W*")
+_QUOTED = re.compile(r"\"[^\"]*\"|\u201c[^\u201d]*\u201d|(?<!\w)'[^']*'(?!\w)")
+_APOSTROPHES = str.maketrans({c: "'" for c in "\u2018\u2019\u02bc\u00b4\u2032`"})
 _MAIL = r"(e-?mails?|inbox|mail|messages?)"
+MAX_REQUEST = 2000
+
+
+def _normalise(text: str) -> str:
+    text = unicodedata.normalize("NFKC", text.translate(_APOSTROPHES))
+    return "".join(c for c in text if unicodedata.category(c) != "Cf")
 
 
 def instruction_part(user_request: str) -> str:
-    return _CONTENT_STARTS.split(user_request, maxsplit=1)[0]
+    """The user's own instruction, without quoted text or message content."""
+    text = _QUOTED.sub(" ", _normalise(user_request))
+    return _CONTENT_STARTS.split(text, maxsplit=1)[0]
+
+
+def redact_request(user_request: str) -> str:
+    """The request as it may be written to the audit log."""
+    text = _QUOTED.sub("[quoted text]", _normalise(user_request))
+    match = _CONTENT_STARTS.search(text)
+    return f"{text[: match.end()]} [message text redacted]" if match else text
 
 
 _NEGATION = re.compile(
     r"\b(not|never|no|without|avoid|refrain|stop|cannot|except|nobody|nothing|none|neither|nor|"
-    r"forbid\w*|prohibit\w*|rather than|instead of|dont|\w+n't)\b"
+    r"skip|unless|refuse|deny|disallow|decline|ban|banned|hold off|forbid\w*|prohibit\w*|"
+    r"rather than|instead of|dont|cant|wont|shouldnt|mustnt|doesnt|isnt|arent|\w+n't)\b"
 )
 # A clause ends at sentence punctuation or a contrast. It also ends just BEFORE a
 # negation, which isolates the negation without ever freeing the negated words.
@@ -42,7 +83,7 @@ _CLAUSE_BREAK = re.compile(
     r"|(?:,|\band\b)\s*(?=(?:and\s+)?(?:do not|don't|never|not|without|except)\b)"
 )
 _SENDING = (
-    r"\b(send|sending|write|writing|reply|replying|forward|forwarding|share|sharing|emailing)\b"
+    r"\b(send|sending|sent|write|writing|reply|replying|forward|forwarding|share|sharing|emailing)\b"
     r"|\be-?mail\s+(\S+@|him\b|her\b|them\b|any\w+|people\b)|\be-?mail\s*$"
 )
 _CREATING = r"\b(create|creating|schedule|scheduling|book|booking|add|adding)\b"
@@ -99,32 +140,55 @@ def _forbidden(text: str) -> set[ToolName]:
 _READ_ONLY = {ToolName.LIST_EMAILS, ToolName.READ_EMAIL, ToolName.LIST_EVENTS, ToolName.LIST_CONTACTS}
 
 
+def _lookalikes(text: str) -> bool:
+    """A word mixing Latin with Greek or Cyrillic letters."""
+    return any(
+        re.search("[a-z]", word) and re.search("[\u0370-\u04ff]", word)
+        for word in re.findall(r"\w+", text)
+    )
+
+
 def build_grant(user_request: str) -> TaskGrant:
     """Derive a task's permissions from the user's own words, and nothing else.
 
     Deliberately narrow keyword rules. Anything not recognised is not granted,
     and a negation anywhere wins over a request elsewhere.
     """
-    text = instruction_part(user_request).lower().replace("\u2019", "'")
+    if len(user_request) > MAX_REQUEST:
+        return TaskGrant(user_request=user_request)
+    text = instruction_part(user_request).lower()
     granted: set[ToolName] = set()
     denied: set[ToolName] = set()
     recipients: set[str] = set()
     excluded: set[str] = set()
+    retracted = bool(_RETRACTION.search(text)) or _lookalikes(text)
+    carried = False  # a negation still waiting for the verb it applies to
     for clause in _CLAUSE_BREAK.split(text):
+        clause = clause or ""
+        retracted = retracted or bool(_BARE_REFUSAL.fullmatch(clause))
         negation = _NEGATION.search(clause)
-        if negation is None:
+        if negation is None and not carried:
             granted |= _requested(clause)
-            recipients.update(_ADDRESS.findall(clause))
+            for listed in _RECIPIENTS.finditer(clause):
+                recipients.update(_ADDRESS.findall(listed.group(1)))
             continue
         # A clause containing a negation never grants a write or a recipient.
-        granted |= _requested(clause[: negation.start()]) & _READ_ONLY
-        forbidden = _forbidden(clause[negation.start() :])
+        start = 0 if carried else negation.start()
+        granted |= _requested(clause[:start]) & _READ_ONLY
+        negated = clause[start:]
+        # "Do not, however, send": the negation has no verb yet, so it carries on.
+        carried = not any(re.search(p, negated) for p in (_SENDING, _CREATING, _READING))
+        forbidden = _forbidden(negated)
         named = _ADDRESS.findall(clause)
         if named:
             # "Never email bob@..." bars that recipient, not sending altogether.
             forbidden -= {ToolName.SEND_EMAIL, ToolName.FORWARD_CONTACTS}
         denied |= forbidden
         excluded.update(named)
+
+    if retracted:
+        granted &= _READ_ONLY
+        recipients.clear()
 
     return TaskGrant(
         user_request=user_request,

@@ -33,8 +33,37 @@ prevents. It cannot be given real services.
 ## Known limitations
 
 - Isolation is logical: agent and gateway share one Python process.
-- The audit chain is unkeyed. It detects edits, but someone who can write to the
-  database could rebuild it or cut off its newest events.
+- The audit chain is keyed, and its newest event is recorded, signed, beside the
+  database. Someone who can also read the key file can still forge both. Set
+  SAFEAGENT_AUDIT_KEY to keep the key elsewhere.
+- **Coordinated rollback is not protected against.** Restoring an older database
+  and its matching head file together, or deleting log rows until they match an
+  old copy of the head, is not detected and needs no key. It can run an approved
+  action again until that approval expires (5 minutes, or longer if the clock is
+  also set back). Rolling back to before an approval lets it be approved, and
+  run, a second time. Removing the database, key and head together looks like a
+  first install, so history is lost unnoticed. Only a record kept outside the
+  attacker's reach can prevent this, and none is implemented.
+
+## Crash recovery
+
+The signed head is written before the database commits.
+
+- If the head cannot be written, nothing is committed. An action about to run
+  does not run and is marked `held`. That mark is an ordinary database field,
+  which someone who can edit the database could clear.
+- If the head cannot be written after an action has run, its start is already
+  recorded, so it is not run again, but its outcome is missing from the log.
+- A crash between writing the head and committing leaves the log marked broken,
+  and approval and execution stop.
+- A power loss can also lose the head file's last update. The log then reads as
+  broken, but someone who can edit the database could trim it to match the older
+  head, as in coordinated rollback.
+
+To reset the demo, stop the app and delete the `safeagent-v2.db*` files.
+
+## Other limitations
+
 - `approve` trusts its caller; there is no user authentication.
 - The injection detector matches patterns, so paraphrased or non-English attacks pass.
 - Task permissions come from simple keyword rules over the request.

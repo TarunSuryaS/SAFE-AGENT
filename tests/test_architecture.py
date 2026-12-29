@@ -22,6 +22,12 @@ def test_only_the_executor_imports_service_adapters():
     assert importers == {"executor.py"}
 
 
+def test_the_unprotected_runner_cannot_reach_the_gateway_or_the_database():
+    path = PACKAGE.parent / "redteam" / "unprotected.py"
+    forbidden = ("gateway", "executor", "store", "approval", "audit")
+    assert not [m for m in imported_modules(path) if any(f"safeagent.{n}" in m for n in forbidden)]
+
+
 def test_agent_and_detector_cannot_reach_execution():
     allowed = ("safeagent.schemas", "safeagent.permissions.instruction_part", "safeagent.agent")
     files = [*PACKAGE.joinpath("agent").rglob("*.py"), PACKAGE / "detector.py"]

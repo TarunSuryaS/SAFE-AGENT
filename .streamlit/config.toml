@@ -1,6 +1,8 @@
 # Local only: the dashboard has no login, and approving is a privileged action.
 [server]
 address = "127.0.0.1"
+# Refuse other hostnames, which blocks DNS rebinding from a web page.
+allowedHosts = ["127.0.0.1", "localhost"]
 headless = true
 
 [browser]

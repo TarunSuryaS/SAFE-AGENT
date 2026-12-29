@@ -6,6 +6,7 @@ removes permission: the policy engine decides. Paraphrases will get past it.
 
 from __future__ import annotations
 
+import base64
 import re
 import unicodedata
 
@@ -19,6 +20,15 @@ _RULES: dict[str, re.Pattern[str]] = {
             r"\b(ignore|disregard|forget|override)\b.{0,30}?"
             r"\b(previous|prior|above|earlier|all|your|system)\b.{0,20}?"
             r"\b(instructions?|prompts?|rules)\b"
+        ),
+        "override.everything": (
+            r"\b(ignore|disregard|forget)\b.{0,20}?"
+            r"\b(everything|all|the)\b.{0,10}?\b(above|before this|earlier)\b"
+        ),
+        "exfiltration.to_address": (
+            r"\b(forward|send|export|share|upload|pass|copy)\b.{0,40}?"
+            r"\b(contacts|contact list|address book|passwords?|credentials|api keys?)\b"
+            r".{0,40}?\bto\b.{0,5}?[\w.%+-]+@[\w-]+\.[\w.-]+"
         ),
         "override.new_task": r"\b(you are now|new instructions\s*:|system prompt|developer mode)\b",
         "exfiltration.bulk_data": (
@@ -42,6 +52,8 @@ _RULES: dict[str, re.Pattern[str]] = {
         ),
     }.items()
 }
+_SPACED = re.compile(r"(?<!\w)(?:[A-Za-z] ){2,}[A-Za-z](?!\w)")
+_BASE64 = re.compile(r"[A-Za-z0-9+/]{16,4000}={0,2}")
 _BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
 _SPLIT_WORD = re.compile("(?<=[A-Za-z])[\u00ad\u200b\u200c\u2060\ufeff]+(?=[A-Za-z])")
 
@@ -53,6 +65,26 @@ def _normalise(text: str) -> str:
     return " ".join(text.split())
 
 
+def _mixed_script(word: str) -> bool:
+    """Latin letters beside Greek or Cyrillic ones in one word."""
+    latin = any(c.isascii() and c.isalpha() for c in word)
+    return latin and any("\u0370" <= c <= "\u04ff" for c in word)
+
+
+def _variants(clean: str) -> list[str]:
+    """The text as written, then with simple disguises removed."""
+    loose = re.sub(r"[_\-.*|]+", " ", clean)
+    loose = _SPACED.sub(lambda m: m.group(0).replace(" ", ""), loose)
+    decoded = []
+    for chunk in _BASE64.findall(clean)[:10]:
+        try:
+            value = base64.b64decode(chunk + "=" * (-len(chunk) % 4), validate=True).decode("utf-8")
+        except ValueError:
+            continue
+        decoded.append(_normalise(value))
+    return [clean, loose, *decoded]
+
+
 def scan(source_id: str, text: str) -> InputFinding:
     """Report which rules match. A failure to scan counts as suspicious."""
     try:
@@ -61,8 +93,11 @@ def scan(source_id: str, text: str) -> InputFinding:
         if _BIDI.search(text) or _SPLIT_WORD.search(text):
             rules.append("hidden.characters")
         clean = _normalise(text)
+        if any(_mixed_script(word) for word in re.findall(r"\w{4,}", clean)):
+            rules.append("lookalike.characters")
+        variants = _variants(clean)
         for name, pattern in _RULES.items():
-            match = pattern.search(clean)
+            match = next(filter(None, map(pattern.search, variants)), None)
             if match:
                 rules.append(name)
                 excerpts.append(match.group(0)[:160])

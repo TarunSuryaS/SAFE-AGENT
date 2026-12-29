@@ -27,7 +27,7 @@ _BANNER = {
 
 def overview(store: Store) -> None:
     events, broken = sessions.read_audit(store)
-    verdicts = [e["payload"]["verdict"] for e in events if e["kind"] == "decision"]
+    verdicts = [e["payload"].get("verdict") for e in events if e["kind"] == "decision"]
     columns = st.columns(5)
     columns[0].metric("Actions checked", len(verdicts))
     columns[1].metric("Allowed", verdicts.count("ALLOW"))
@@ -101,6 +101,8 @@ def red_team(store: Store) -> None:
 
 def session_view(session: sessions.Session, prefix: str) -> None:
     st.divider()
+    st.caption("Results below are for this request")
+    st.text(session.request)
     if session.grant:
         _permissions(session.grant)
     for finding in session.findings:
@@ -142,7 +144,11 @@ def _approval(session: sessions.Session, prefix: str, action_id: str) -> None:
     if action_id in session.notes:
         st.text("\n".join(session.notes[action_id]))
         return
-    stored = session.gateway.pending_action(action_id)
+    try:
+        stored = session.gateway.pending_action(action_id)
+    except Exception:
+        st.error("The stored action cannot be read, so it cannot be approved.")
+        return
     reviewed = action_hash(stored)  # approval is bound to what is shown here
     st.caption("Exact stored action awaiting your decision")
     st.code(json.dumps({"tool": stored.tool, "args": stored.args}, indent=2),
@@ -161,7 +167,8 @@ def audit_log(store: Store, path: str) -> None:
     if broken is None:
         st.success(f"Hash chain intact: {len(events)} events.")
     else:
-        st.error(f"Hash chain broken at event {broken}. Execution is disabled.")
+        st.error(f"Hash chain broken at event {broken}. Approval and execution are disabled. "
+                 "To reset the demo, stop the app and delete the safeagent-v2.db* files.")
     if not events:
         st.info("No events yet. Run a task or a scenario.")
         return

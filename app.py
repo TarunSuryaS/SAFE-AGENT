@@ -12,7 +12,7 @@ from ui import views
 
 st.set_page_config(page_title="SafeAgent", layout="wide")
 
-path = os.environ.get("SAFEAGENT_DB") or str(Path(__file__).with_name("safeagent.db"))
+path = os.environ.get("SAFEAGENT_DB") or str(Path(__file__).with_name("safeagent-v2.db"))
 store = Store(path)
 
 st.title("SafeAgent")

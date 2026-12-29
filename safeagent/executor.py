@@ -54,6 +54,8 @@ class Executor:
         except _Refused as refusal:
             return self._refuse(action_id, str(refusal))
         except Exception as error:
+            if isinstance(error, OSError):
+                self._hold(action_id)
             return self._refuse(action_id, f"security validation failed ({type(error).__name__})")
 
         try:
@@ -73,6 +75,14 @@ class Executor:
             # The adapter has already run; say so. The start event still blocks a rerun.
             problem = "the outcome could not be logged"
         return ExecutionResult(action_id=action_id, status=status, output=output, error=problem)
+
+    def _hold(self, action_id: str) -> None:
+        """The audit record could not be written: do not offer this action again."""
+        try:
+            with self._store.transaction() as conn:
+                conn.execute("UPDATE actions SET status = 'held' WHERE action_id = ?", (action_id,))
+        except Exception:
+            pass  # The caller still reports the action as blocked.
 
     def _claim(self, action_id: str, presented: ProposedAction | None) -> tuple[ProposedAction, Args]:
         """Validate everything and mark the action as running, atomically."""
@@ -97,7 +107,8 @@ class Executor:
             if row["status"] != required:
                 raise _Refused(f"action is {row['status']}, but must be {required}")
 
-            expires_at = row["expires_at"]
+            proposed = next(e["payload"] for e in history if e["kind"] == "proposed")
+            expires_at = proposed["expires_at"]
             if decision.verdict is Verdict.ASK:
                 approvals = [e["payload"] for e in history if e["kind"] == "approved"]
                 if not approvals or approvals[-1]["action_hash"] != row["action_hash"]:
@@ -110,7 +121,17 @@ class Executor:
             conn.execute("UPDATE actions SET status = 'executing' WHERE action_id = ?", (action_id,))
             audit.append(conn, now, action.run_id, action_id, "execution_started",
                          {"action_hash": row["action_hash"]})
+        self._require_anchored(action_id)
         return action, args
+
+    def _require_anchored(self, action_id: str) -> None:
+        """No side effect unless the record that it started cannot be quietly removed."""
+        with self._store.transaction() as conn:
+            started = [
+                e["seq"] for e in audit.events(conn, action_id) if e["kind"] == "execution_started"
+            ]
+            if not started or not audit.head_covers(conn, started[-1]):
+                raise _Refused("the audit head does not cover the start of this execution")
 
     def _load_verified(
         self, conn: sqlite3.Connection, action_id: str

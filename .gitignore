@@ -4,4 +4,7 @@ __pycache__/
 .env
 *.db
 *.db-journal
+*.db.key
+*.db.head
+*.db.head.tmp
 .streamlit/secrets.toml

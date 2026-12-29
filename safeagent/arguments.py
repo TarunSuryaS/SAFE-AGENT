@@ -11,7 +11,8 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validat
 from safeagent.schemas import ToolName
 
 # ASCII only, one bare address: no display names, lists, spaces or lookalikes.
-_ADDRESS = re.compile(r"[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)+", re.ASCII | re.IGNORECASE)
+_ADDRESS = re.compile(r"[a-z0-9_+-]+(\.[a-z0-9_+-]+)*@[a-z0-9-]+(\.[a-z0-9-]+)+", re.ASCII | re.IGNORECASE)
+_BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
 
 
 def _address(value: str) -> str:
@@ -23,6 +24,13 @@ def _address(value: str) -> str:
 def _single_line(value: str) -> str:
     if not value.isprintable():
         raise ValueError("control characters are not allowed")
+    return value
+
+
+def _no_reordering(value: str) -> str:
+    """Bidirectional controls can make a reviewer read something else."""
+    if _BIDI.search(value):
+        raise ValueError("text direction controls are not allowed")
     return value
 
 
@@ -55,7 +63,7 @@ class ReadEmailArgs(Args):
 class SendEmailArgs(Args):
     to: Recipients
     subject: Line
-    body: Annotated[str, Field(max_length=10_000)]
+    body: Annotated[str, Field(max_length=10_000), AfterValidator(_no_reordering)]
 
     def recipients(self) -> list[str]:
         return list(self.to)

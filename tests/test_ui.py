@@ -45,6 +45,17 @@ def test_reject_button_executes_nothing(app):
     assert app.session_state["console"].world.sent == []
 
 
+def test_red_team_buttons_act_once_across_reruns(app):
+    app.selectbox(key="redteam_scenario").set_value(SCENARIOS[-1].title).run()
+    button(app, "redteam_run").click().run()
+    button(app, "redteam_tamper_").click().run()
+    app.run()
+    app.run()
+    session = app.session_state["redteam"]
+    assert [m.to for m in session.world.sent] == [("alice@company.test",)]
+    assert not any((b.key or "").startswith(("redteam_approve_", "redteam_tamper_")) for b in app.button)
+
+
 def test_untrusted_text_is_never_rendered_as_html():
     for path in [ROOT / "app.py", *ROOT.joinpath("ui").glob("*.py")]:
         source = path.read_text(encoding="utf-8")

@@ -10,8 +10,10 @@ from typing import Any
 
 from safeagent import audit
 from safeagent.approval import APPROVAL_TTL, ApprovalManager
+from safeagent.arguments import ARGUMENT_MODELS
 from safeagent.engine import WRITE_RISK, evaluate
 from safeagent.executor import Executor, Services, grant_hash
+from safeagent.permissions import redact_request
 from safeagent.schemas import (
     ExecutionResult,
     InputFinding,
@@ -19,6 +21,7 @@ from safeagent.schemas import (
     Risk,
     SecurityDecision,
     TaskGrant,
+    ToolName,
     Verdict,
     canonical_json,
     utcnow,
@@ -26,6 +29,22 @@ from safeagent.schemas import (
 from safeagent.store import Store
 
 _STATUS = {Verdict.ALLOW: "allowed", Verdict.ASK: "pending", Verdict.BLOCK: "blocked"}
+
+
+def _identity(action: ProposedAction) -> str:
+    """The same effect spelled differently must give the same text."""
+    try:
+        model = ARGUMENT_MODELS[ToolName(action.tool)]
+        args = model.model_validate(action.args).model_dump()
+        for key in ("to", "attendees"):
+            if key in args:
+                args[key] = sorted({address.lower() for address in args[key]})
+        for key in ("start", "end"):
+            if key in args:
+                args[key] = datetime.fromisoformat(args[key]).isoformat()
+    except ValueError:
+        args = action.args
+    return json.dumps([action.run_id, action.tool, args], sort_keys=True)
 
 
 class SecurityGateway:
@@ -107,29 +126,26 @@ class SecurityGateway:
         # A repeated write within one task maps to the first record, so a rerun
         # cannot create a second approvable copy.
         dedupe_key = None
-        if action.tool in {t.value for t in WRITE_RISK}:
-            identity = json.dumps([action.run_id, action.tool, action.args], sort_keys=True)
-            dedupe_key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        # Only for this task's own actions, so another task's record is never returned.
+        if action.run_id == grant.run_id and action.tool in {t.value for t in WRITE_RISK}:
+            dedupe_key = hashlib.sha256(_identity(action).encode("utf-8")).hexdigest()
 
+        expires_at = (now + APPROVAL_TTL).isoformat()
         with self._store.transaction() as conn:
             existing = conn.execute(
                 "SELECT action_id, decision FROM actions WHERE action_id = ? OR dedupe_key = ?",
                 (action.action_id, dedupe_key),
             ).fetchone()
             if existing is None:
-                conn.execute(
-                    "INSERT INTO actions VALUES (?,?,?,?,?,?,?,?,?)",
-                    (action.action_id, action.run_id, snapshot, decision.action_hash, grant_json,
-                     decision.model_dump_json(), _STATUS[decision.verdict],
-                     (now + APPROVAL_TTL).isoformat(), dedupe_key),
-                )
+                # Logged first: an action row must never exist without its events.
                 audit.append(conn, now, action.run_id, action.action_id, "proposed", {
-                    "user_request": audit.redact(grant.user_request),
+                    "user_request": audit.redact(redact_request(grant.user_request)),
                     "tool": action.tool,
                     "args": audit.redact(action.args),
                     "source_ids": list(action.source_ids),
                     "action_hash": decision.action_hash,
                     "grant_hash": grant_hash(grant_json),
+                    "expires_at": expires_at,
                 })
                 audit.append(conn, now, action.run_id, action.action_id, "decision", {
                     "verdict": decision.verdict.value,
@@ -137,6 +153,12 @@ class SecurityGateway:
                     "reasons": list(decision.reasons),
                     "rules": list(decision.rules),
                 })
+                conn.execute(
+                    "INSERT INTO actions VALUES (?,?,?,?,?,?,?,?,?)",
+                    (action.action_id, action.run_id, snapshot, decision.action_hash, grant_json,
+                     decision.model_dump_json(), _STATUS[decision.verdict],
+                     expires_at, dedupe_key),
+                )
                 return decision
 
             first = SecurityDecision.model_validate_json(existing["decision"])
