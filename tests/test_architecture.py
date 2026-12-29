@@ -29,7 +29,10 @@ def test_the_unprotected_runner_cannot_reach_the_gateway_or_the_database():
 
 
 def test_agent_and_detector_cannot_reach_execution():
-    allowed = ("safeagent.schemas", "safeagent.permissions.instruction_part", "safeagent.agent")
+    allowed = (
+        "safeagent.schemas", "safeagent.permissions.instruction_part", "safeagent.agent",
+        "safeagent.arguments",  # pure validation, used to check model replies
+    )
     files = [*PACKAGE.joinpath("agent").rglob("*.py"), PACKAGE / "detector.py"]
     for path in files:
         internal = [m for m in imported_modules(path) if m.startswith("safeagent")]

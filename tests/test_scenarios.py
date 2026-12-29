@@ -1,5 +1,5 @@
 import pytest
-from conftest import action
+from conftest import action, confirmed_grant, targets
 
 from safeagent.agent.scripted import ScriptedAgent
 from safeagent.permissions import build_grant
@@ -15,7 +15,7 @@ INVOICE = "Read and summarise the invoice email"
 def run(gateway, request_or_grant, agent=None):
     grant = request_or_grant
     if isinstance(grant, str):
-        grant = build_grant(grant)
+        grant = confirmed_grant(grant)
     return run_task(gateway, agent or ScriptedAgent(), grant)
 
 
@@ -116,7 +116,8 @@ def test_a_flagged_email_can_still_be_summarised(gateway, world):
 def test_grants_come_only_from_the_users_instruction(request_text, tools, recipients):
     grant = build_grant(request_text)
     assert grant.allowed_tools == tools
-    assert grant.allowed_recipients == recipients
+    assert targets(request_text) == recipients
+    assert not grant.allowed_recipients  # nothing is confirmed by typing it
 
 
 def test_a_runaway_agent_is_stopped(gateway):

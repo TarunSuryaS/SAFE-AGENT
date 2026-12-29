@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 from collections.abc import Callable
@@ -9,7 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from safeagent import audit
-from safeagent.approval import APPROVAL_TTL, ApprovalManager
+from safeagent.approval import APPROVAL_TTL, ApprovalError, ApprovalManager
 from safeagent.arguments import ARGUMENT_MODELS
 from safeagent.engine import WRITE_RISK, evaluate
 from safeagent.executor import Executor, Services, grant_hash
@@ -28,6 +29,9 @@ from safeagent.schemas import (
 )
 from safeagent.store import Store
 
+AGENT_EVENTS = frozenset(
+    {"agent_selected", "agent_fallback", "agent_stopped", "model_response_rejected"}
+)
 _STATUS = {Verdict.ALLOW: "allowed", Verdict.ASK: "pending", Verdict.BLOCK: "blocked"}
 
 
@@ -74,6 +78,24 @@ class SecurityGateway:
     def reject(self, action_id: str) -> None:
         self._approvals.reject(action_id)
 
+    def revoke_run(self, run_id: str) -> list[str]:
+        """Reject everything a task still has pending or approved but not run.
+
+        Used when the user changes the task or its confirmed recipients: earlier
+        approvals belong to the earlier permissions and must not survive.
+        """
+        with self._store.transaction() as conn:
+            waiting = [row["action_id"] for row in conn.execute(
+                "SELECT action_id FROM actions WHERE run_id = ? "
+                "AND status IN ('pending', 'approved')", (run_id,)
+            )]
+        revoked = []
+        for action_id in waiting:
+            with contextlib.suppress(ApprovalError):  # it changed state meanwhile
+                self.reject(action_id)
+                revoked.append(action_id)
+        return revoked
+
     def execute(self, action_id: str, presented: ProposedAction | None = None) -> ExecutionResult:
         return self._executor.execute(action_id, presented)
 
@@ -84,6 +106,14 @@ class SecurityGateway:
                 "rules": list(finding.rules),
                 "excerpts": list(finding.excerpts),
             })
+
+    def record_agent_event(self, run_id: str, kind: str, detail: dict[str, str]) -> None:
+        """Which agent ran, and why it stopped or was replaced. Never a verdict."""
+        if kind not in AGENT_EVENTS:
+            raise ValueError("not an agent event")
+        with self._store.transaction() as conn:
+            audit.append(conn, self._clock(), run_id, "", kind,
+                         {str(k): str(v)[:100] for k, v in detail.items()})
 
     def record_simulation(self, action: ProposedAction, outcome: str) -> None:
         """Log an unprotected red-team attempt, clearly marked as such."""
@@ -145,6 +175,7 @@ class SecurityGateway:
                     "source_ids": list(action.source_ids),
                     "action_hash": decision.action_hash,
                     "grant_hash": grant_hash(grant_json),
+                    "confirmed_recipients": sorted(grant.allowed_recipients),
                     "expires_at": expires_at,
                 })
                 audit.append(conn, now, action.run_id, action.action_id, "decision", {

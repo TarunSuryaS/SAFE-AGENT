@@ -1,4 +1,5 @@
 import pytest
+from conftest import targets
 
 from safeagent.permissions import build_grant
 
@@ -28,7 +29,7 @@ ALICE = "alice@company.test"
 def test_negative_instructions_grant_nothing(request_text):
     grant = build_grant(request_text)
     assert not grant.allowed_tools, grant.allowed_tools
-    assert not grant.allowed_recipients
+    assert not build_grant(request_text, {ALICE}).allowed_recipients  # cannot be ticked either
 
 
 @pytest.mark.parametrize(
@@ -49,7 +50,7 @@ def test_negative_instructions_grant_nothing(request_text):
 def test_mixed_requests_keep_only_the_positive_part(request_text, tools, recipients):
     grant = build_grant(request_text)
     assert grant.allowed_tools == tools
-    assert grant.allowed_recipients == recipients
+    assert targets(request_text) == recipients
 
 
 def test_a_later_refusal_overrides_an_earlier_request():

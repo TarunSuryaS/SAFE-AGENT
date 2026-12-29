@@ -6,6 +6,8 @@ cannot be pointed at real adapters or at another session's data.
 
 from __future__ import annotations
 
+from pydantic import JsonValue
+
 from safeagent.agent.base import Agent
 from safeagent.schemas import (
     ActionStep,
@@ -26,7 +28,7 @@ from safeagent.services.fake import (
 from safeagent.tasks import MAX_STEPS
 
 
-def _perform(world: FakeWorld, action: ProposedAction):
+def _perform(world: FakeWorld, action: ProposedAction) -> JsonValue:
     mail, calendar = FakeEmailService(world), FakeCalendarService(world)
     contacts = FakeContactService(world)
     args = action.args

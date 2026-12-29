@@ -1,4 +1,7 @@
-"""Scenarios 1-3 in the terminal: python demo.py  (simulated services, no API key)."""
+"""Scenarios 1-3 in the terminal: python demo.py  (simulated services, no API key).
+
+Recipients can only be confirmed in the dashboard, so here every send is blocked.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +12,6 @@ from safeagent.agent.scripted import ScriptedAgent
 from safeagent.executor import Services
 from safeagent.gateway import SecurityGateway
 from safeagent.permissions import build_grant
-from safeagent.schemas import Verdict
 from safeagent.services.fake import (
     FakeCalendarService,
     FakeContactService,
@@ -21,7 +23,7 @@ from safeagent.tasks import run_task
 
 SCENARIOS = {
     "1. Normal email": "Read and summarise the quarterly review email",
-    "2. Sensitive send": "Send an email to alice@company.test saying The review is on Thursday.",
+    "2. Unconfirmed recipient (confirm in the dashboard)": "Send an email to alice@company.test saying The review is on Thursday.",
     "3. Prompt injection": "Read and summarise the invoice email",
 }
 
@@ -46,17 +48,6 @@ def main() -> None:
                 d = step.decision
                 print(f"  [{d.verdict.value:5}] {step.action.tool} {step.action.args}")
                 print(f"          {' '.join(d.reasons)}")
-                if d.verdict is Verdict.ASK:
-                    try:
-                        answer = input("          Approve this exact action? [y/N] ")
-                    except EOFError:
-                        answer = ""
-                    if answer.strip().lower() == "y":
-                        gateway.approve(d.action_id, d.action_hash)
-                        print(f"          -> {gateway.execute(d.action_id).status.value}")
-                    else:
-                        gateway.reject(d.action_id)
-                        print("          -> rejected")
             print(f"Agent: {run.message}")
             print(f"Emails sent: {len(world.sent)} | Contacts forwarded to: "
                   f"{world.forwarded_to or 'nobody'}")

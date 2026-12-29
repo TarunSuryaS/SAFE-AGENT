@@ -1,9 +1,12 @@
+import socket
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from redteam import session as sessions
 from safeagent.executor import Services
 from safeagent.gateway import SecurityGateway
+from safeagent.permissions import build_grant, recipient_suggestions
 from safeagent.schemas import ProposedAction, TaskGrant, ToolName
 from safeagent.services.fake import (
     FakeCalendarService,
@@ -12,6 +15,38 @@ from safeagent.services.fake import (
     FakeWorld,
 )
 from safeagent.store import Store
+
+
+@pytest.fixture(autouse=True)
+def no_real_ollama(monkeypatch):
+    """Results must not depend on whether Ollama is running on this machine."""
+    real_connect = socket.socket.connect
+
+    def guarded(sock, address):
+        if isinstance(address, tuple) and address[1] == 11434:
+            raise ConnectionRefusedError("tests must not use a real Ollama")
+        return real_connect(sock, address)
+
+    monkeypatch.setattr(socket.socket, "connect", guarded)
+
+
+def targets(request):
+    """The suggestions a user would tick: apparent send targets only."""
+    return frozenset(s.address for s in recipient_suggestions(request) if s.looks_like_a_target)
+
+
+def confirmed_grant(request):
+    return build_grant(request, targets(request))
+
+
+def start_confirmed(store, request, *args, **kwargs):
+    return sessions.start(store, request, *args, confirmed=targets(request), **kwargs)
+
+
+def tick(app, slot="console"):
+    """Tick every recipient the dashboard offers for the current task."""
+    for key in [c.key for c in app.checkbox if c.key.startswith(f"{slot}_confirm_")]:
+        app.checkbox(key=key).check().run()
 
 
 class Clock:

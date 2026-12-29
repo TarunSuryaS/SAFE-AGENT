@@ -5,7 +5,7 @@ from conftest import action
 
 from safeagent.approval import ApprovalError
 from safeagent.gateway import SecurityGateway
-from safeagent.schemas import ExecutionStatus, TaskGrant, Verdict, canonical_json, action_hash
+from safeagent.schemas import ExecutionStatus, Verdict, action_hash, canonical_json
 
 
 def submit_and_approve(gateway, grant, proposal=None):

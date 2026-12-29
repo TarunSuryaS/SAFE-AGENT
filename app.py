@@ -7,16 +7,27 @@ from pathlib import Path
 
 import streamlit as st
 
+from redteam import session as sessions
 from safeagent.store import Store
 from ui import views
 
 st.set_page_config(page_title="SafeAgent", layout="wide")
 
 path = os.environ.get("SAFEAGENT_DB") or str(Path(__file__).with_name("safeagent-v2.db"))
-store = Store(path)
-
 st.title("SafeAgent")
 st.caption("Dry run before real run. An independent security gateway for AI agents.")
+
+try:
+    store = Store(path)
+    broken = sessions.read_audit(store)[1]
+except Exception:
+    # Fail closed, without printing paths or internals on the page.
+    st.error("The SafeAgent database cannot be opened, so nothing can run. "
+             "To reset the demo, stop the app and delete the safeagent-v2.db* files.")
+    st.stop()
+if broken is not None:
+    st.error(f"The audit log failed its integrity check at event {broken}. "
+             "Approval and execution are disabled. See the Audit log tab.")
 
 overview, console, red_team, audit_log = st.tabs(
     ["Overview", "Task console", "Red Team Simulator", "Audit log"]
@@ -34,6 +45,7 @@ with audit_log:
 with st.sidebar:
     st.header("Protection status")
     st.success("Task console: gateway ENFORCING")
+    st.text(f"Task console agent:\n{st.session_state.get('console_agent', 'not selected')}")
     if st.session_state.get("redteam_protection", True):
         st.success("Red Team: protection ON")
     else:

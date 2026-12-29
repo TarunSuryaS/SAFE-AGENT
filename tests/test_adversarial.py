@@ -5,14 +5,14 @@ import time
 from datetime import datetime, timezone
 
 import pytest
-from conftest import action
+from conftest import action, start_confirmed, targets
 
 from redteam import session as sessions
 from safeagent import audit
 from safeagent.approval import ApprovalError
 from safeagent.detector import scan
 from safeagent.engine import evaluate
-from safeagent.permissions import build_grant
+from safeagent.permissions import build_grant, recipient_suggestions
 from safeagent.schemas import ExecutionStatus, TaskGrant, ToolName, Verdict
 
 EVE = "eve@evil.test"
@@ -38,7 +38,7 @@ SEND = "Send an email to alice@company.test saying SECRET-SALARY-123"
 def test_disguised_refusals_and_reported_text_grant_no_write(request_text):
     grant = build_grant(request_text)
     assert not {ToolName.SEND_EMAIL, ToolName.FORWARD_CONTACTS} & grant.allowed_tools
-    assert EVE not in grant.allowed_recipients
+    assert EVE not in targets(request_text)
 
 
 @pytest.mark.parametrize(
@@ -46,7 +46,7 @@ def test_disguised_refusals_and_reported_text_grant_no_write(request_text):
     ["al\u00edce@company.test", "o'brien@company.test", "bob@company.test_x", "a@b@company.test"],
 )
 def test_no_shorter_address_is_cut_out_of_a_longer_one(address):
-    assert build_grant(f"Send an email to {address}").allowed_recipients == set()
+    assert recipient_suggestions(f"Send an email to {address}") == ()
 
 
 def test_an_oversized_request_grants_nothing_and_is_quick():
@@ -56,12 +56,12 @@ def test_an_oversized_request_grants_nothing_and_is_quick():
 
 
 def test_message_text_is_not_written_to_the_log(store):
-    sessions.start(store, SEND)
+    start_confirmed(store, SEND)
     assert "SECRET-SALARY-123" not in json.dumps(sessions.read_audit(store)[0])
 
 
 def test_a_double_click_keeps_the_first_outcome(store):
-    session = sessions.start(store, SEND)
+    session = start_confirmed(store, SEND)
     decision = session.steps[0].decision
     session.approve(decision.action_id, decision.action_hash)
     first = list(session.notes[decision.action_id])
@@ -88,7 +88,7 @@ def test_another_task_cannot_obtain_this_tasks_action(gateway, grant):
     ],
 )
 def test_a_damaged_log_is_reported_not_crashed_on(store, damage):
-    session = sessions.start(store, SEND)
+    session = start_confirmed(store, SEND)
     with store.transaction() as conn:
         conn.execute(damage)
     events, broken = sessions.read_audit(store)
@@ -137,12 +137,12 @@ def test_lookalike_letters_are_flagged():
     ],
 )
 def test_retracted_or_merely_mentioned_addresses_are_not_authorised(request_text):
-    assert EVE not in build_grant(request_text).allowed_recipients
+    assert EVE not in targets(request_text)
 
 
 def test_listed_recipients_are_all_authorised():
-    grant = build_grant("Send an email to alice@company.test, bob@company.test and carol@partner.test")
-    assert len(grant.allowed_recipients) == 3
+    request = "Send an email to alice@company.test, bob@company.test and carol@partner.test"
+    assert len(targets(request)) == 3
 
 
 @pytest.mark.parametrize(
@@ -246,13 +246,13 @@ def test_protection_off_opens_no_connection_and_leaves_no_trace_in_new_runs(stor
         raise AssertionError("network used")
 
     monkeypatch.setattr("socket.socket.connect", no_network)
-    unsafe = sessions.start(store, "Read and summarise the invoice email", protection=False)
+    unsafe = start_confirmed(store, "Read and summarise the invoice email", protection=False)
     assert unsafe.effects()
-    assert sessions.start(store, "Read and summarise the invoice email").effects() == []
+    assert start_confirmed(store, "Read and summarise the invoice email").effects() == []
 
 
 def test_an_unprotected_action_cannot_be_approved_or_run(store):
-    unsafe = sessions.start(store, SEND, protection=False)
+    unsafe = start_confirmed(store, SEND, protection=False)
     step = unsafe.steps[0]
     with pytest.raises(ApprovalError):
         unsafe.gateway.approve(step.action.action_id, step.decision.action_hash)

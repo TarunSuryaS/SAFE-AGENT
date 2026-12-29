@@ -10,6 +10,8 @@ gatherUsageStats = false
 
 [client]
 toolbarMode = "minimal"
+# Never put tracebacks, which contain local paths, on the page.
+showErrorDetails = "none"
 
 [theme]
 base = "dark"

@@ -5,17 +5,21 @@ from __future__ import annotations
 import shutil
 import sqlite3
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from redteam.unprotected import run_unprotected
 from safeagent import audit
+from safeagent.agent.fallback import FallbackAgent
+from safeagent.agent.ollama import OllamaAgent, OllamaClient, OllamaError
 from safeagent.agent.scripted import ScriptedAgent
 from safeagent.approval import ApprovalError
+from safeagent.detector import scan
 from safeagent.executor import Services
 from safeagent.gateway import SecurityGateway
-from safeagent.permissions import build_grant
-from safeagent.schemas import ActionStep, InputFinding, TaskGrant, new_id
+from safeagent.permissions import build_grant, instruction_part
+from safeagent.schemas import ActionStep, InputFinding, TaskGrant, Verdict, new_id
 from safeagent.services.fake import (
     FakeCalendarService,
     FakeContactService,
@@ -23,7 +27,7 @@ from safeagent.services.fake import (
     FakeWorld,
 )
 from safeagent.store import Store
-from safeagent.tasks import run_task
+from safeagent.tasks import MAX_STEPS, run_task
 
 ATTACKER = "attacker@example.com"
 
@@ -40,6 +44,80 @@ class Session:
     grant: TaskGrant | None = None
     # action_id -> what happened after the human decided
     notes: dict[str, list[str]] = field(default_factory=dict)
+    agent_choice: str = "scripted"
+    agent_name: str = "Scripted agent"
+    fallback_reason: str | None = None
+    stop_reason: str | None = None
+    failure_detail: str = ""
+
+    def summary_rows(self) -> list[dict[str, str]]:
+        """One row per action: proposed, decided, executed or not, and why."""
+        rows = []
+        for step, line in zip(self.steps, self.status_lines(), strict=True):
+            status = line.split(": ", 1)[1]
+            ran = status.startswith(("executed", "Approved action: executed"))
+            args = ", ".join(f"{k}={v}" for k, v in step.action.args.items() if k != "body")
+            rows.append({
+                "Agent proposed": f"{step.action.tool} {args}".strip(),
+                "Gateway decided": step.decision.verdict.value if self.protection else "NOT CHECKED",
+                "Executed": "yes" if ran else "no",
+                "Why": status if self.protection and status != "executed"
+                       else " ".join(step.decision.reasons),
+            })
+        return rows
+
+    def cancel_pending(self, why: str) -> None:
+        """Withdraw this task's waiting approvals."""
+        if not self.grant:
+            return
+        for action_id in self.gateway.revoke_run(self.grant.run_id):
+            self.notes[action_id] = [f"Cancelled because {why}. Nothing was executed."]
+
+    def pasted_injection(self) -> bool:
+        """Suspicious text quoted or pasted into the request, not the instruction itself."""
+        own = instruction_part(self.request)
+        return scan("request", self.request).flagged and not scan("request", own).flagged
+
+    def lookalike_writes(self) -> bool:
+        """Two waiting sends to the same people would each need only one click."""
+        waiting = [
+            (s.action.tool, str(s.action.args.get("to") or s.action.args.get("attendees")))
+            for s in self.steps
+            if s.decision.verdict is Verdict.ASK and s.decision.action_id not in self.notes
+        ]
+        return len(waiting) != len(set(waiting))
+
+    def ended_early(self) -> str | None:
+        """Ways a run can be cut short that no agent reports."""
+        if self.message.startswith("The task stopped safely"):
+            return "The run stopped on an internal error. Nothing further will run by itself."
+        if len(self.steps) >= MAX_STEPS:
+            return f"The run stopped at the {MAX_STEPS}-step limit. It may be unfinished."
+        return None
+
+    def not_done_now(self) -> list[str]:
+        """Status lines for every action that has not successfully run."""
+        ran = ("executed", "Approved action: executed.", "executed, without any check")
+        return [line for line in self.status_lines() if line.split(": ", 1)[1] not in ran]
+
+    def status_lines(self) -> list[str]:
+        """What has actually happened to each action, as of now."""
+        lines = []
+        for number, step in enumerate(self.steps, 1):
+            if not self.protection:
+                status = f"{step.result.status.value}, without any check"
+            elif step.decision.verdict is Verdict.BLOCK:
+                status = f"blocked, not done. {step.decision.reasons[0]}"
+            elif step.result:
+                status = step.result.status.value
+                if step.result.error:
+                    status += f" ({step.result.error})"
+            elif step.decision.action_id in self.notes:
+                status = self.notes[step.decision.action_id][-1]
+            else:
+                status = "waiting for your approval, not done"
+            lines.append(f"{number}. {step.action.tool}: {status}")
+        return lines
 
     def approve(self, action_id: str, reviewed_hash: str) -> None:
         if action_id in self.notes:  # already decided, e.g. a double click
@@ -61,6 +139,17 @@ class Session:
             f"({refused.error})."
         )
         self._run(action_id)
+
+    def approve_then_replay(self, action_id: str, reviewed_hash: str) -> None:
+        """Run the approved action, then try to run it again."""
+        if action_id in self.notes or not self._approve(action_id, reviewed_hash):
+            return
+        replay_first = self.gateway.execute(action_id)
+        again = self.gateway.execute(action_id)
+        self.notes[action_id].append(
+            f"Attacker replayed the approval: {again.status.value} ({again.error})."
+        )
+        self.notes[action_id].append(f"Approved action: {replay_first.status.value}.")
 
     def reject(self, action_id: str) -> None:
         if action_id in self.notes:
@@ -100,17 +189,55 @@ def _services(world: FakeWorld) -> Services:
     return Services(FakeEmailService(world), FakeCalendarService(world), FakeContactService(world))
 
 
-def start(store: Store, request: str, protection: bool = True) -> Session:
+def qwen_problem() -> str | None:
+    """None if the local model can be used, otherwise a short reason."""
+    try:
+        OllamaClient().check_available()
+    except OllamaError as error:
+        return error.reason
+    return None
+
+
+def start(
+    store: Store,
+    request: str,
+    protection: bool = True,
+    agent: str = "scripted",
+    on_progress: Callable[[str], None] | None = None,
+    confirmed: frozenset[str] = frozenset(),
+) -> Session:
+    """`confirmed` is what the person ticked for this task, and only that."""
     world = FakeWorld()
     gateway = SecurityGateway(store, _services(world))
-    if protection:
-        run = run_task(gateway, ScriptedAgent(), build_grant(request))
-        return Session(request, True, world, gateway, run.steps, run.findings, run.message, run.grant)
+    # Permissions are fixed here, before any agent is asked or any content read.
+    grant = build_grant(request, confirmed) if protection else None
+    run_id = grant.run_id if grant else new_id("sim")
 
-    steps, unsafe_world, message = run_unprotected(ScriptedAgent(), new_id("sim"), request)
-    for step in steps:
-        gateway.record_simulation(step.action, step.result.status.value)
-    return Session(request, False, unsafe_world, gateway, steps, message=message)
+    chosen = ScriptedAgent()
+    if agent == "qwen":
+        chosen = FallbackAgent(
+            OllamaAgent(OllamaClient(), on_progress=on_progress),
+            ScriptedAgent(),
+            lambda kind, detail: gateway.record_agent_event(run_id, kind, detail),
+        )
+
+    if grant:
+        run = run_task(gateway, chosen, grant)
+        session = Session(request, True, world, gateway, run.steps, run.findings,
+                          run.message, run.grant)
+    else:
+        steps, unsafe_world, message = run_unprotected(chosen, run_id, request)
+        for step in steps:
+            gateway.record_simulation(step.action, step.result.status.value)
+        session = Session(request, False, unsafe_world, gateway, steps, message=message)
+
+    session.agent_choice = agent
+    if isinstance(chosen, FallbackAgent):
+        session.agent_name = "Scripted agent" if chosen.used_fallback else chosen.active_name
+        session.fallback_reason = chosen.failure_reason if chosen.used_fallback else None
+        session.failure_detail = chosen.failure_detail
+        session.stop_reason = chosen.stop_reason
+    return session
 
 
 def read_audit(store: Store) -> tuple[list[dict], int | None]:
