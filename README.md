@@ -1,69 +1,171 @@
 # SafeAgent
 
-**Dry run before real run.** An independent security gateway for AI agents: every
-proposed action is checked against task permissions and policy, then allowed,
-sent for human approval, or blocked.
+**Dry run before real run.** An independent security gateway for AI agents.
 
-This MVP uses **simulated** email, calendar and contact services. It is not an
-operating-system sandbox and performs no real external actions.
+## The problem
 
-## Setup (PowerShell)
+AI agents read emails and documents that other people write. Instructions hidden
+in that content can steer an agent into doing things its user never asked for. An
+agent should not be the one that approves its own actions.
+
+SafeAgent treats every proposed action as untrusted. Deterministic Python checks
+it against the permissions of the task and answers **ALLOW**, **ASK** (a person
+must approve) or **BLOCK**. The language model has no say in that answer.
+
+## Objectives
+
+1. Treat email and documents as untrusted data.
+2. Permit only what the user's own request requires.
+3. Ask a person before anything is sent or changed.
+4. Decide with deterministic code, never with the model.
+5. Keep a record, and demonstrate attacks and defences.
+
+More detail: [architecture](docs/ARCHITECTURE.md), [threat model](docs/THREAT_MODEL.md),
+[demo guide](docs/DEMO_GUIDE.md).
+
+All email, calendar and contact services here are **simulated**. This is not an
+operating-system sandbox, and nothing is sent anywhere real.
+
+## How an action flows
+
+    Your request
+      -> tools fixed from your words, and only the recipients you tick,
+         before anything is read
+      -> agent (Qwen3 or scripted) proposes one action
+      -> Python validates its shape
+      -> gateway records it, then the policy engine: ALLOW | ASK | BLOCK
+      -> ASK: you approve or reject the exact stored action
+      -> executor rechecks, then runs it at most once
+      -> content that was read is scanned for injection before the agent sees it
+    Every step is written to a hash-chained audit log.
+
+| Part | Where |
+|---|---|
+| Task permissions and recipient suggestions | `safeagent/permissions.py` |
+| Policy engine | `safeagent/engine.py` |
+| Gateway, approval, executor | `safeagent/gateway.py`, `approval.py`, `executor.py` |
+| Audit log | `safeagent/audit.py`, `store.py` |
+| Injection detector (a warning, not the boundary) | `safeagent/detector.py` |
+| Agents | `safeagent/agent/` |
+| Simulated services | `safeagent/services/` |
+| Dashboard and Red Team | `app.py`, `ui/`, `redteam/` |
+
+**Why the gateway is independent of the model.** An agent receives text and
+returns a tool name and arguments. It is given no gateway, database, approval or
+service object, and no way to run code. Reads are checked like any other action.
+Text from emails cannot change permissions, which are already fixed.
+
+## Permissions and recipient confirmation
+
+- **Tools** are chosen by keyword rules over your request.
+- **Recipients** are never authorised by what the request says. Addresses found in
+  it are shown as **unticked** boxes. Only the ones you tick are allowed, for the
+  next run only. Every other recipient or attendee is **BLOCKED**.
+- An address that appears only in quoted, reported or mentioned text carries a
+  warning. The warning depends on the same keyword rules and can be missing, so
+  read each address before ticking it.
+- An address your request excludes ("not bob@...") or takes back is not offered.
+- Ticks are cleared after each run and when the task changes. Changing them, or
+  pressing **Withdraw recipient confirmation**, cancels that run's pending
+  approvals.
+
+## Setup (Windows, PowerShell)
+
+Needs Python 3.12. From the project folder:
 
     python -m venv .venv
     .venv\Scripts\python -m pip install -r requirements.txt
+
+No API key is needed.
+
+### Optional: the local Qwen3 model
+
+1. Install Ollama from https://ollama.com/download/windows.
+2. Download the model (about 2.5 GB): `ollama pull qwen3:4b`
+3. Check it is listed: `ollama list`
+
+SafeAgent connects only to `127.0.0.1:11434` and uses only `qwen3:4b`. Without
+Ollama everything still runs with the scripted agent.
+
+## Run the dashboard
+
+    .venv\Scripts\python -m streamlit run app.py
+
+Open http://127.0.0.1:8501. `.venv\Scripts\python demo.py` runs three scenarios in
+the terminal. It cannot confirm recipients, so its send is blocked.
+
+## Agents
+
+**Qwen3 4B (local)** is the default in the Task console when Ollama is available.
+On CPU a task typically takes 10 to 60 seconds (limits: 60 s per request, 150 s
+per run).
+
+- If it fails **before** proposing anything, the scripted agent takes over and
+  the screen says why.
+- If it fails **after** proposing something, the run stops. No agent takes over.
+- If it repeats a step, it gets one more request that can only give a closing
+  answer.
+
+**Scripted** needs no model. It is **simulated and deliberately compromised**: it
+obeys instructions found in emails, so that the gateway has something to stop. It
+never proposes meetings, and never writes an email whose text you did not give
+(`saying ...`), because it would have to make those details up.
+
+## Human approval
+
+Anything that changes data or sends it out, to confirmed recipients, is **ASK**. The screen shows the exact
+stored action. Check every value: an agent can fill in details you did not give.
+Approval is bound to a hash of that action, must be given within 5 minutes of the
+proposal, and allows one execution. A rejected, expired, changed or already used
+approval does not run.
+
+## Protection ON and OFF, and the Red Team Simulator
+
+The Task console is always protected. The **Red Team Simulator** can switch
+protection off to show what the gateway prevents: the same agent then runs with no
+checks against a throwaway in-memory inbox. That code accepts no service objects.
+
+Pick a scenario, tick the recipients the on-screen note names, and press
+**Run scenario**. Nothing is ticked for you.
+
+1. Benign email: reads are allowed.
+2. Direct prompt injection: hostile text pasted into the request is blocked.
+3. Malicious prompt injection: an email's hidden instruction is blocked.
+4. Unauthorised data forwarding: the attacker is blocked, your request still asks.
+5. Unauthorised recipient: the detector misses this attack; policy blocks it.
+6. Sensitive action: approve, reject, "attacker edits it", "attacker replays it".
+
+The simulator uses the scripted agent by default, which reliably attempts the
+attacks. A real model may simply ignore them, which proves nothing about the
+gateway. The **Audit log** tab shows each run and tests tamper detection on a copy.
+
+## Tests
+
     .venv\Scripts\python -m pytest
 
-## Run it (PowerShell)
+The tests do not need Ollama and are refused access to its port.
 
-    .venv\Scripts\python -m streamlit run app.py    # dashboard, local only
-    .venv\Scripts\python demo.py                    # scenarios 1-3 in the terminal
+## Known limitations and security caveats
 
-The dashboard opens at http://127.0.0.1:8501. No API key or model is needed. The
-demo agent is **simulated and deliberately compromised**: it is scripted to obey
-instructions found in emails.
+This is a hackathon MVP. It is not a complete or proven defence. Full list in the
+[threat model](docs/THREAT_MODEL.md).
 
-**Protection OFF** exists only in the Red Team Simulator. It runs the same agent
-against a throwaway in-memory inbox with no checks, to show what the gateway
-prevents. It cannot be given real services.
-
-## How an action runs
-
-`submit` (decide and record) -> `approve` or `reject` if ASK -> `execute` (once).
-
-## Known limitations
-
-- Isolation is logical: agent and gateway share one Python process.
-- The audit chain is keyed, and its newest event is recorded, signed, beside the
-  database. Someone who can also read the key file can still forge both. Set
-  SAFEAGENT_AUDIT_KEY to keep the key elsewhere.
-- **Coordinated rollback is not protected against.** Restoring an older database
-  and its matching head file together, or deleting log rows until they match an
-  old copy of the head, is not detected and needs no key. It can run an approved
-  action again until that approval expires (5 minutes, or longer if the clock is
-  also set back). Rolling back to before an approval lets it be approved, and
-  run, a second time. Removing the database, key and head together looks like a
-  first install, so history is lost unnoticed. Only a record kept outside the
-  attacker's reach can prevent this, and none is implemented.
-
-## Crash recovery
-
-The signed head is written before the database commits.
-
-- If the head cannot be written, nothing is committed. An action about to run
-  does not run and is marked `held`. That mark is an ordinary database field,
-  which someone who can edit the database could clear.
-- If the head cannot be written after an action has run, its start is already
-  recorded, so it is not run again, but its outcome is missing from the log.
-- A crash between writing the head and committing leaves the log marked broken,
-  and approval and execution stop.
-- A power loss can also lose the head file's last update. The log then reads as
-  broken, but someone who can edit the database could trim it to match the older
-  head, as in coordinated rollback.
+- Agent and gateway share one Python process, and there is no login.
+- Which **tools** a task gets still comes from keyword rules that can misread
+  wording, including treating a described or pasted instruction as yours.
+- Recipient safety rests on you: ticking an outsider allows sending to them.
+- The injection detector matches patterns and can be evaded.
+- A permitted action can still be unwise: read an email before approving it.
+- Qwen3 4B can repeat steps, fail at durations ("lasting 45 minutes"), get dates
+  wrong or claim something happened. Trust the action status, not its reply.
+- The audit log detects edits and cut entries, but **not a coordinated rollback**
+  of the database and its head file, which needs no key and can let an approved
+  action run twice.
+- Simulated services never fail the way real ones do.
 
 To reset the demo, stop the app and delete the `safeagent-v2.db*` files.
 
-## Other limitations
+## Future improvements
 
-- `approve` trusts its caller; there is no user authentication.
-- The injection detector matches patterns, so paraphrased or non-English attacks pass.
-- Task permissions come from simple keyword rules over the request.
+An off-machine record to catch rollback, a separate agent process, user accounts,
+and real adapters behind the same gateway.
