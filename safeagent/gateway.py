@@ -14,9 +14,9 @@ from safeagent.engine import WRITE_RISK, evaluate
 from safeagent.executor import Executor, Services, grant_hash
 from safeagent.schemas import (
     ExecutionResult,
+    InputFinding,
     ProposedAction,
     Risk,
-    RunResult,
     SecurityDecision,
     TaskGrant,
     Verdict,
@@ -57,6 +57,14 @@ class SecurityGateway:
 
     def execute(self, action_id: str, presented: ProposedAction | None = None) -> ExecutionResult:
         return self._executor.execute(action_id, presented)
+
+    def record_finding(self, run_id: str, action_id: str, finding: InputFinding) -> None:
+        with self._store.transaction() as conn:
+            audit.append(conn, self._clock(), run_id, action_id, "input_flagged", {
+                "source_id": finding.source_id,
+                "rules": list(finding.rules),
+                "excerpts": list(finding.excerpts),
+            })
 
     def pending_action(self, action_id: str) -> ProposedAction:
         """The stored snapshot, for showing to the user before approval."""
@@ -144,7 +152,3 @@ class SecurityGateway:
             rules=("gateway.error",),
             action_hash="unavailable",
         )
-
-
-def run_task(grant: TaskGrant, *, protection: bool = True) -> RunResult:
-    raise NotImplementedError("The agent loop arrives in milestone M3.")

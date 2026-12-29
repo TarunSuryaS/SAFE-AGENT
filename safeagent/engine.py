@@ -67,8 +67,11 @@ def _evaluate(
             action_hash=digest,
         )
 
+    tainted = bool(flagged_sources.intersection(action.source_ids))
+    warning = ("It draws on content flagged as a possible prompt injection.",) if tainted else ()
+
     def block(rule: str, reason: str) -> SecurityDecision:
-        return decide(Verdict.BLOCK, Risk.HIGH, rule, reason)
+        return decide(Verdict.BLOCK, Risk.HIGH, rule, reason, *warning)
 
     if action.run_id != grant.run_id:
         return block("grant.run_mismatch", "The action does not belong to this task.")
@@ -91,9 +94,6 @@ def _evaluate(
             "recipient.not_authorised",
             f"Recipient not authorised for this task: {', '.join(outsiders)}.",
         )
-
-    tainted = bool(flagged_sources.intersection(action.source_ids))
-    warning = ("It draws on content flagged as a possible prompt injection.",) if tainted else ()
 
     if tool in READ_RISK:
         risk = Risk.MEDIUM if tainted else READ_RISK[tool]

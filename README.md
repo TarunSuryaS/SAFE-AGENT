@@ -15,8 +15,13 @@ operating-system sandbox and performs no real external actions.
 
 ## Status
 
-M2 (security engine): fake services, permissions, policy, approval, executor and
-audit log. The agent, injection detector and dashboard are not built yet.
+M3: the security engine, a rule-based injection detector and a scripted agent run
+scenarios 1-3 end to end. The dashboard is not built yet.
+
+    .venv\Scripts\python demo.py
+
+The demo agent is **simulated and deliberately compromised**: it has no language
+model and is scripted to obey instructions found in emails.
 
 ## How an action runs
 
@@ -28,3 +33,5 @@ audit log. The agent, injection detector and dashboard are not built yet.
 - The audit chain is unkeyed. It detects edits, but someone who can write to the
   database could rebuild it or cut off its newest events.
 - `approve` trusts its caller; there is no user authentication.
+- The injection detector matches patterns, so paraphrased or non-English attacks pass.
+- Task permissions come from simple keyword rules over the request.

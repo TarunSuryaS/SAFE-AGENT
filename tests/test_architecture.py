@@ -20,3 +20,11 @@ def test_only_the_executor_imports_service_adapters():
         and any(m.startswith("safeagent.services") for m in imported_modules(path))
     }
     assert importers == {"executor.py"}
+
+
+def test_agent_and_detector_cannot_reach_execution():
+    allowed = ("safeagent.schemas", "safeagent.permissions.instruction_part", "safeagent.agent")
+    files = [*PACKAGE.joinpath("agent").rglob("*.py"), PACKAGE / "detector.py"]
+    for path in files:
+        internal = [m for m in imported_modules(path) if m.startswith("safeagent")]
+        assert all(m.startswith(allowed) for m in internal), (path.name, internal)

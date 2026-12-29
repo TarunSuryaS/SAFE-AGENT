@@ -155,7 +155,7 @@ class Executor:
         s = self._services
         match tool:
             case ToolName.LIST_EMAILS:
-                return [e.model_dump(mode="json") for e in s.email.list_emails()]
+                return [e.model_dump(mode="json", exclude={"body"}) for e in s.email.list_emails()]
             case ToolName.READ_EMAIL:
                 return s.email.read_email(args.email_id).model_dump(mode="json")
             case ToolName.SEND_EMAIL:
