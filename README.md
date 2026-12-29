@@ -15,4 +15,16 @@ operating-system sandbox and performs no real external actions.
 
 ## Status
 
-M1 (foundation): shared schemas and service interfaces. No gateway or UI yet.
+M2 (security engine): fake services, permissions, policy, approval, executor and
+audit log. The agent, injection detector and dashboard are not built yet.
+
+## How an action runs
+
+`submit` (decide and record) -> `approve` or `reject` if ASK -> `execute` (once).
+
+## Known limitations
+
+- Isolation is logical: agent and gateway share one Python process.
+- The audit chain is unkeyed. It detects edits, but someone who can write to the
+  database could rebuild it or cut off its newest events.
+- `approve` trusts its caller; there is no user authentication.

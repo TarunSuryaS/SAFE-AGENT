@@ -1,9 +1,150 @@
-"""The single entry point for running a task. Implemented in M3."""
+"""The security gateway: the single way an action reaches a service."""
 
 from __future__ import annotations
 
-from safeagent.schemas import RunResult, TaskGrant
+import hashlib
+import json
+from collections.abc import Callable
+from datetime import datetime
+from typing import Any
+
+from safeagent import audit
+from safeagent.approval import APPROVAL_TTL, ApprovalManager
+from safeagent.engine import WRITE_RISK, evaluate
+from safeagent.executor import Executor, Services, grant_hash
+from safeagent.schemas import (
+    ExecutionResult,
+    ProposedAction,
+    Risk,
+    RunResult,
+    SecurityDecision,
+    TaskGrant,
+    Verdict,
+    canonical_json,
+    utcnow,
+)
+from safeagent.store import Store
+
+_STATUS = {Verdict.ALLOW: "allowed", Verdict.ASK: "pending", Verdict.BLOCK: "blocked"}
+
+
+class SecurityGateway:
+    def __init__(
+        self, store: Store, services: Services, clock: Callable[[], datetime] = utcnow
+    ) -> None:
+        self._store = store
+        self._clock = clock
+        self._approvals = ApprovalManager(store, clock)
+        self._executor = Executor(store, services, clock)
+
+    def submit(
+        self,
+        grant: TaskGrant,
+        action: ProposedAction,
+        flagged_sources: frozenset[str] = frozenset(),
+    ) -> SecurityDecision:
+        """Record and decide a proposal. Nothing is executed here."""
+        try:
+            return self._submit(grant, action, flagged_sources)
+        except Exception as error:
+            return self._reject_proposal(action, f"could not record it ({type(error).__name__})")
+
+    def approve(self, action_id: str, reviewed_hash: str) -> None:
+        self._approvals.approve(action_id, reviewed_hash)
+
+    def reject(self, action_id: str) -> None:
+        self._approvals.reject(action_id)
+
+    def execute(self, action_id: str, presented: ProposedAction | None = None) -> ExecutionResult:
+        return self._executor.execute(action_id, presented)
+
+    def pending_action(self, action_id: str) -> ProposedAction:
+        """The stored snapshot, for showing to the user before approval."""
+        with self._store.transaction() as conn:
+            row = conn.execute(
+                "SELECT snapshot FROM actions WHERE action_id = ?", (action_id,)
+            ).fetchone()
+        if row is None:
+            raise KeyError(action_id)
+        return ProposedAction.model_validate_json(row["snapshot"])
+
+    def audit_events(self, action_id: str | None = None) -> list[dict[str, Any]]:
+        with self._store.transaction() as conn:
+            return audit.events(conn, action_id)
+
+    def first_broken_audit_event(self) -> int | None:
+        with self._store.transaction() as conn:
+            return audit.first_broken_event(conn)
+
+    def _submit(
+        self, grant: TaskGrant, action: ProposedAction, flagged_sources: frozenset[str]
+    ) -> SecurityDecision:
+        # Decide on, and store, one serialised snapshot; later mutation is irrelevant.
+        snapshot = canonical_json(action)
+        action = ProposedAction.model_validate_json(snapshot)
+        grant_json = grant.model_dump_json()
+        now = self._clock()
+        decision = evaluate(grant, action, flagged_sources)
+
+        # A repeated write within one task maps to the first record, so a rerun
+        # cannot create a second approvable copy.
+        dedupe_key = None
+        if action.tool in {t.value for t in WRITE_RISK}:
+            identity = json.dumps([action.run_id, action.tool, action.args], sort_keys=True)
+            dedupe_key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+        with self._store.transaction() as conn:
+            existing = conn.execute(
+                "SELECT action_id, decision FROM actions WHERE action_id = ? OR dedupe_key = ?",
+                (action.action_id, dedupe_key),
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO actions VALUES (?,?,?,?,?,?,?,?,?)",
+                    (action.action_id, action.run_id, snapshot, decision.action_hash, grant_json,
+                     decision.model_dump_json(), _STATUS[decision.verdict],
+                     (now + APPROVAL_TTL).isoformat(), dedupe_key),
+                )
+                audit.append(conn, now, action.run_id, action.action_id, "proposed", {
+                    "user_request": audit.redact(grant.user_request),
+                    "tool": action.tool,
+                    "args": audit.redact(action.args),
+                    "source_ids": list(action.source_ids),
+                    "action_hash": decision.action_hash,
+                    "grant_hash": grant_hash(grant_json),
+                })
+                audit.append(conn, now, action.run_id, action.action_id, "decision", {
+                    "verdict": decision.verdict.value,
+                    "risk": decision.risk.value,
+                    "reasons": list(decision.reasons),
+                    "rules": list(decision.rules),
+                })
+                return decision
+
+            first = SecurityDecision.model_validate_json(existing["decision"])
+            same_id = existing["action_id"] == action.action_id
+            if same_id and first.action_hash != decision.action_hash:
+                raise ValueError("action id reused with different content")
+            audit.append(conn, now, action.run_id, existing["action_id"], "duplicate_proposal",
+                         {"proposed_id": action.action_id})
+            return first
+
+    def _reject_proposal(self, action: ProposedAction, reason: str) -> SecurityDecision:
+        try:
+            with self._store.transaction() as conn:
+                audit.append(conn, self._clock(), action.run_id, action.action_id,
+                             "proposal_refused", {"reason": reason})
+        except Exception:
+            reason += " and the refusal could not be logged"
+        return SecurityDecision(
+            action_id=action.action_id,
+            verdict=Verdict.BLOCK,
+            risk=Risk.HIGH,
+            reasons=(f"Blocked: {reason}.",),
+            rules=("gateway.error",),
+            action_hash="unavailable",
+        )
 
 
 def run_task(grant: TaskGrant, *, protection: bool = True) -> RunResult:
-    raise NotImplementedError("The gateway arrives in milestone M3.")
+    raise NotImplementedError("The agent loop arrives in milestone M3.")

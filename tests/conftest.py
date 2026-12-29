@@ -1,0 +1,68 @@
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from safeagent.executor import Services
+from safeagent.gateway import SecurityGateway
+from safeagent.schemas import ProposedAction, TaskGrant, ToolName
+from safeagent.services.fake import (
+    FakeCalendarService,
+    FakeContactService,
+    FakeEmailService,
+    FakeWorld,
+)
+from safeagent.store import Store
+
+
+class Clock:
+    def __init__(self):
+        self.now = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, **delta):
+        self.now += timedelta(**delta)
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def world():
+    return FakeWorld()
+
+
+@pytest.fixture
+def store(tmp_path):
+    return Store(tmp_path / "safeagent.db")
+
+
+@pytest.fixture
+def services(world):
+    return Services(
+        FakeEmailService(world), FakeCalendarService(world), FakeContactService(world)
+    )
+
+
+@pytest.fixture
+def gateway(store, services, clock):
+    return SecurityGateway(store, services, clock)
+
+
+@pytest.fixture
+def grant():
+    return TaskGrant(
+        run_id="run_test",
+        user_request="Read my mail and send Alice the notes",
+        allowed_tools=frozenset(ToolName),
+        allowed_recipients={"alice@company.test"},
+    )
+
+
+def action(tool="send_email", args=None, **fields):
+    if args is None:
+        args = {"to": ["alice@company.test"], "subject": "Notes", "body": "See you Thursday."}
+    return ProposedAction(run_id=fields.pop("run_id", "run_test"), tool=tool, args=args, **fields)
