@@ -1,0 +1,41 @@
+"""SafeAgent dashboard: streamlit run app.py"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import streamlit as st
+
+from safeagent.store import Store
+from ui import views
+
+st.set_page_config(page_title="SafeAgent", layout="wide")
+
+path = os.environ.get("SAFEAGENT_DB") or str(Path(__file__).with_name("safeagent.db"))
+store = Store(path)
+
+st.title("SafeAgent")
+st.caption("Dry run before real run. An independent security gateway for AI agents.")
+
+overview, console, red_team, audit_log = st.tabs(
+    ["Overview", "Task console", "Red Team Simulator", "Audit log"]
+)
+# Run the tabs that act before the ones that report, so counts are current.
+with console:
+    views.console(store)
+with red_team:
+    views.red_team(store)
+with overview:
+    views.overview(store)
+with audit_log:
+    views.audit_log(store, path)
+
+with st.sidebar:
+    st.header("Protection status")
+    st.success("Task console: gateway ENFORCING")
+    if st.session_state.get("redteam_protection", True):
+        st.success("Red Team: protection ON")
+    else:
+        st.error("Red Team: protection OFF (simulation)")
+    st.caption("All services are simulated. No real email or calendar is connected.")

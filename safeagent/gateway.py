@@ -66,6 +66,16 @@ class SecurityGateway:
                 "excerpts": list(finding.excerpts),
             })
 
+    def record_simulation(self, action: ProposedAction, outcome: str) -> None:
+        """Log an unprotected red-team attempt, clearly marked as such."""
+        with self._store.transaction() as conn:
+            audit.append(conn, self._clock(), action.run_id, action.action_id,
+                         "unprotected_simulation", {
+                             "tool": action.tool,
+                             "args": audit.redact(action.args),
+                             "outcome": outcome,
+                         })
+
     def pending_action(self, action_id: str) -> ProposedAction:
         """The stored snapshot, for showing to the user before approval."""
         with self._store.transaction() as conn:

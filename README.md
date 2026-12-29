@@ -13,15 +13,18 @@ operating-system sandbox and performs no real external actions.
     .venv\Scripts\python -m pip install -r requirements.txt
     .venv\Scripts\python -m pytest
 
-## Status
+## Run it (PowerShell)
 
-M3: the security engine, a rule-based injection detector and a scripted agent run
-scenarios 1-3 end to end. The dashboard is not built yet.
+    .venv\Scripts\python -m streamlit run app.py    # dashboard, local only
+    .venv\Scripts\python demo.py                    # scenarios 1-3 in the terminal
 
-    .venv\Scripts\python demo.py
+The dashboard opens at http://127.0.0.1:8501. No API key or model is needed. The
+demo agent is **simulated and deliberately compromised**: it is scripted to obey
+instructions found in emails.
 
-The demo agent is **simulated and deliberately compromised**: it has no language
-model and is scripted to obey instructions found in emails.
+**Protection OFF** exists only in the Red Team Simulator. It runs the same agent
+against a throwaway in-memory inbox with no checks, to show what the gateway
+prevents. It cannot be given real services.
 
 ## How an action runs
 

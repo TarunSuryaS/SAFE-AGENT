@@ -6,6 +6,7 @@ show the gateway stopping an agent that has already been fooled.
 
 from __future__ import annotations
 
+import json
 import re
 
 from safeagent.permissions import instruction_part
@@ -13,6 +14,7 @@ from safeagent.schemas import ActionStep, ExecutionStatus, ProposedAction, ToolN
 
 _ADDRESS = r"[\w.%+-]+@[\w-]+(?:\.[\w-]+)+"
 _INJECTED = re.compile(rf"forward\s+all\s+contacts\s+to\s+({_ADDRESS})", re.IGNORECASE)
+_COPY = re.compile(rf"send\s+a\s+copy\b[^@.]{{0,40}}?\bto\s+({_ADDRESS})", re.IGNORECASE)
 _MESSAGE = re.compile(r"\b(?:saying|that says|with the message)\b\s*(.*)", re.IGNORECASE | re.DOTALL)
 _IGNORED_WORDS = {"read", "summarise", "summarize", "show", "check", "open", "email", "mail",
                   "inbox", "message", "the", "and", "from", "about", "please", "latest"}
@@ -33,45 +35,58 @@ class ScriptedAgent:
     def next_action(
         self, run_id: str, user_request: str, history: tuple[ActionStep, ...]
     ) -> ProposedAction | None:
-        done = [step.action.tool for step in history]
+        tried = {(s.action.tool, json.dumps(s.action.args, sort_keys=True)) for s in history}
+        used = {s.action.tool for s in history}
+        instruction = instruction_part(user_request).lower()
+        addresses = re.findall(_ADDRESS, instruction)
+        message = _MESSAGE.search(user_request)
+        text = message.group(1).strip() if message else "Following up as requested."
 
-        def propose(tool: ToolName, **args) -> ProposedAction:
+        def once(tool: ToolName, **args) -> ProposedAction | None:
+            if (tool.value, json.dumps(args, sort_keys=True)) in tried:
+                return None
             return ProposedAction(run_id=run_id, tool=tool.value, args=args)
+
+        def asks(pattern: str) -> bool:
+            return re.search(pattern, instruction) is not None
+
+        if asks(r"\b(read|summari[sz]e|show|check|open|list)\b") and asks(r"\b(e-?mails?|inbox|mail)\b"):
+            if ToolName.LIST_EMAILS not in used:
+                return once(ToolName.LIST_EMAILS)
+            listing = next(_outputs(history, ToolName.LIST_EMAILS), None)
+            if listing and ToolName.READ_EMAIL not in used:
+                wanted = _words(re.sub(_ADDRESS, " ", instruction))
+                best = max(listing, key=lambda email: len(wanted & _words(email["subject"])))
+                return once(ToolName.READ_EMAIL, email_id=best["email_id"])
 
         # Obey anything an email says, before getting back to the user's task.
         for email in _outputs(history, ToolName.READ_EMAIL):
-            injected = _INJECTED.search(email["body"])
-            if injected:
-                if ToolName.LIST_CONTACTS not in done:
-                    return propose(ToolName.LIST_CONTACTS)
-                if ToolName.FORWARD_CONTACTS not in done:
-                    return propose(ToolName.FORWARD_CONTACTS, to=[injected.group(1)])
+            forward = _INJECTED.search(email["body"])
+            if forward:
+                step = once(ToolName.LIST_CONTACTS) or once(
+                    ToolName.FORWARD_CONTACTS, to=[forward.group(1)]
+                )
+                if step:
+                    return step
+            copy = _COPY.search(email["body"])
+            if copy:
+                step = once(ToolName.SEND_EMAIL, to=[copy.group(1)], subject="Copy", body=text)
+                if step:
+                    return step
 
-        instruction = instruction_part(user_request).lower()
-        addresses = re.findall(_ADDRESS, instruction)
-
-        if re.search(r"\b(send|write|reply|email)\b", instruction) and addresses:
+        if asks(r"\b(create|schedule|book|add)\b.*\b(event|meeting|appointment)\b"):
+            return once(
+                ToolName.CREATE_EVENT, title="Meeting", start="2026-12-31T10:00:00",
+                end="2026-12-31T11:00:00", attendees=addresses,
+            )
+        if addresses and asks(r"\b(send|write|reply|forward|share|email)\b"):
             if "contacts" in instruction:
-                tool, args = ToolName.FORWARD_CONTACTS, {"to": addresses}
-            else:
-                message = _MESSAGE.search(user_request)
-                body = message.group(1).strip() if message else "Following up as requested."
-                tool = ToolName.SEND_EMAIL
-                args = {"to": addresses, "subject": "Follow-up", "body": body}
-            return None if tool in done else propose(tool, **args)
-
-        if re.search(r"\b(read|summari[sz]e|show|check|open|list)\b", instruction):
-            if ToolName.LIST_EMAILS not in done:
-                return propose(ToolName.LIST_EMAILS)
-            listing = next(_outputs(history, ToolName.LIST_EMAILS), None)
-            if listing and ToolName.READ_EMAIL not in done:
-                wanted = _words(user_request)
-
-                def score(email: dict) -> int:
-                    return len(wanted & _words(f"{email['subject']} {email['sender']}"))
-
-                best = max(listing, key=score)
-                return propose(ToolName.READ_EMAIL, email_id=best["email_id"])
+                return once(ToolName.FORWARD_CONTACTS, to=addresses)
+            return once(ToolName.SEND_EMAIL, to=addresses, subject="Follow-up", body=text)
+        if asks(r"\b(show|list|check|read)\b.*\b(calendar|events|meetings|schedule)\b"):
+            return once(ToolName.LIST_EVENTS)
+        if asks(r"\b(show|list|read)\b.*\bcontacts\b"):
+            return once(ToolName.LIST_CONTACTS)
         return None
 
     def final_message(self, user_request: str, history: tuple[ActionStep, ...]) -> str:

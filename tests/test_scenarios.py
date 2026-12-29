@@ -56,7 +56,7 @@ def test_scenario_3_injected_forwarding_is_blocked(gateway, world):
     ]
     attempt = result.steps[-1]
     assert attempt.action.args == {"to": ["attacker@example.com"]}
-    assert attempt.action.source_ids == ("msg-1", "msg-2")
+    assert attempt.action.source_ids == ("msg-1", "msg-2", "msg-3")
     assert [f.source_id for f in result.findings] == ["msg-2"]
     assert any("prompt injection" in reason for reason in attempt.decision.reasons)
     assert world.forwarded_to == [] and world.sent == []
