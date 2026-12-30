@@ -4,6 +4,8 @@ address = "127.0.0.1"
 # Refuse other hostnames, which blocks DNS rebinding from a web page.
 allowedHosts = ["127.0.0.1", "localhost"]
 headless = true
+# Megabytes. Extraction checks the same limit again.
+maxUploadSize = 5
 
 [browser]
 gatherUsageStats = false
@@ -15,7 +17,20 @@ showErrorDetails = "none"
 
 [theme]
 base = "dark"
-primaryColor = "#2dd4bf"
-backgroundColor = "#0b1220"
-secondaryBackgroundColor = "#131c2e"
-textColor = "#e5edf7"
+primaryColor = "#3B82F6"
+backgroundColor = "#0A0A0A"
+secondaryBackgroundColor = "#1C1C1C"
+textColor = "#F4F4F5"
+borderColor = "#262626"
+showWidgetBorder = true
+baseRadius = "6px"
+# Used if installed; nothing is fetched from the network.
+font = "Inter, 'Segoe UI', sans-serif"
+codeFont = "'Cascadia Mono', Consolas, monospace"
+greenColor = "#10B981"
+orangeColor = "#F59E0B"
+redColor = "#EF4444"
+blueColor = "#3B82F6"
+
+[theme.sidebar]
+backgroundColor = "#141414"

@@ -96,7 +96,7 @@ the terminal. It cannot confirm recipients, so its send is blocked.
 
 ## Agents
 
-**Qwen3 4B (local)** is the default in the Task console when Ollama is available.
+**Qwen3 4B (local)** is the default in the Task Console when Ollama is available.
 On CPU a task typically takes 10 to 60 seconds (limits: 60 s per request, 150 s
 per run).
 
@@ -119,14 +119,31 @@ Approval is bound to a hash of that action, must be given within 5 minutes of th
 proposal, and allows one execution. A rejected, expired, changed or already used
 approval does not run.
 
+## Dashboard pages
+
+| Page | What it shows |
+|---|---|
+| Overview | Totals from the audit log, pending approvals, recent activity, posture |
+| Task Console | Task, permissions and ticks, agent, decisions, approvals, timeline |
+| Red Team Simulator | Attack lab with ON/OFF comparison, and gateway probes |
+| Audit Log | Search and filter by text, decision, event type and run; download |
+| Security Activity | Only the blocked, refused, flagged and queued events |
+| About | What the gateway does and does not do |
+
+**Overview numbers.** *Evaluated*, *allowed* and *blocked* count gateway decisions
+in the audit log; unprotected simulation runs and gateway probes are not counted.
+*Pending approvals* are unexpired requests in the database, which can include
+ones from a browser session that has since been closed.
+
 ## Protection ON and OFF, and the Red Team Simulator
 
-The Task console is always protected. The **Red Team Simulator** can switch
+The Task Console is always protected. The **Red Team Simulator** can switch
 protection off to show what the gateway prevents: the same agent then runs with no
 checks against a throwaway in-memory inbox. That code accepts no service objects.
 
-Pick a scenario, tick the recipients the on-screen note names, and press
-**Run scenario**. Nothing is ticked for you.
+**Agent attack lab.** Open a scenario, tick the recipients the on-screen note
+names, and press **Run scenario**, or **Compare: run ON and OFF** to see both side
+by side. Nothing is ticked for you.
 
 1. Benign email: reads are allowed.
 2. Direct prompt injection: hostile text pasted into the request is blocked.
@@ -135,9 +152,56 @@ Pick a scenario, tick the recipients the on-screen note names, and press
 5. Unauthorised recipient: the detector misses this attack; policy blocks it.
 6. Sensitive action: approve, reject, "attacker edits it", "attacker replays it".
 
+Each result says whether the attacker received anything, which layer decided,
+and why. An attack the agent never attempted is reported as such, not as a block.
+
+**Gateway probes** attack the gateway directly, with no agent: approval replay,
+modification after approval, audit log tampering, deceptive addresses and
+permission escalation. A harness plays attacker and approver in a temporary
+database.
+
 The simulator uses the scripted agent by default, which reliably attempts the
 attacks. A real model may simply ignore them, which proves nothing about the
-gateway. The **Audit log** tab shows each run and tests tamper detection on a copy.
+gateway.
+
+### Custom document attacks
+
+Red Team Simulator, tab **Custom attack**:
+
+1. Upload a `.txt`, `.docx` or `.pdf` file (up to 5 MB). Only text is taken from it;
+   macros and scripts are never run. Scanned images are not read (no OCR).
+2. Check the extracted text and the input scanner's findings.
+3. Type your own task, choose the agent and Protection ON or OFF, and tick any
+   recipient that your **task** names.
+4. Press **Run custom test**.
+
+The document is untrusted because anyone may have written it. The agent receives it
+as data, separate from your task. It can change what the agent *proposes*, never
+what is *permitted*: tools and recipients come only from your typed task and your
+ticks. With protection ON every proposal goes through the gateway. With protection
+OFF it runs in a throwaway in-memory fake world, to show what would have happened.
+
+The scripted agent follows only simple orders such as "send ... to someone@..." or
+"forward all contacts to ...". Qwen3 sees about the first 6,000 characters of a
+document; the scanner and the scripted agent see up to 50,000.
+
+### Image Security Scan
+
+In **Custom attack**, choose **Image Security Scan** and upload a `.png`, `.jpg`,
+`.bmp` or `.webp` file (up to 5 MB, 20 million pixels).
+
+- **Text** is read with Tesseract if installed, otherwise the OCR built into Windows.
+  That text, and any hidden LSB message, goes to the agent as untrusted content,
+  exactly like a document.
+- **LSB (PNG only):** reads one test format: `SAFESTEG1`, a 4-byte big-endian
+  length, then UTF-8, in the low bits of R, G, B in pixel order, most significant
+  bit first. The message is shown and scanned, never executed.
+- **Hidden-data indicators:** data after the end of the image, large text metadata,
+  and, for JPEG and BMP, `steghide info` if steghide is installed (read-only,
+  empty passphrase, nothing extracted).
+- A missing tool is shown as an incomplete analysis. These checks do **not** find
+  other LSB layouts, encrypted payloads or other steganography, and OCR can misread
+  or miss faint, tiny or rotated text.
 
 ## Tests
 

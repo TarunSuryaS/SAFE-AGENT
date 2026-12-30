@@ -43,6 +43,12 @@ def start_confirmed(store, request, *args, **kwargs):
     return sessions.start(store, request, *args, confirmed=targets(request), **kwargs)
 
 
+def goto(app, page):
+    """Open a page from the sidebar."""
+    app.button(key=f"nav_{page}").click().run()
+    return app
+
+
 def tick(app, slot="console"):
     """Tick every recipient the dashboard offers for the current task."""
     for key in [c.key for c in app.checkbox if c.key.startswith(f"{slot}_confirm_")]:

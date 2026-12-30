@@ -12,13 +12,13 @@ import json
 import streamlit as st
 
 from redteam import session as sessions
-from redteam.scenarios import ALL_SCENARIOS
+from redteam.documents import Document
 from safeagent.agent.notices import describe_failure, not_done
 from safeagent.agent.scripted import declined
 from safeagent.permissions import build_grant, recipient_suggestions
 from safeagent.schemas import TaskGrant, Verdict, action_hash
-from safeagent.services.fake import FakeWorld
 from safeagent.store import Store
+from ui import common
 
 _BANNER = {
     Verdict.ALLOW: (st.success, "ALLOW"),
@@ -28,13 +28,6 @@ _BANNER = {
 
 
 QWEN, SCRIPTED = "Qwen3 4B (local)", "Scripted"
-
-
-def _qwen_problem() -> str | None:
-    """Checked once per browser session, not on every rerun."""
-    if "qwen_check" not in st.session_state:
-        st.session_state["qwen_check"] = sessions.qwen_problem()
-    return st.session_state["qwen_check"]
 
 
 def _cancel_pending(slot: str) -> None:
@@ -69,11 +62,10 @@ def _confirm_recipients(slot: str, request: str) -> frozenset[str]:
     return frozenset(confirmed)
 
 
-def _run(
-    slot: str, store: Store, request: str, protection: bool, choice: str,
-    confirmed: frozenset[str],
-) -> None:
-    _new_task(slot)  # confirmations and approvals never carry into another run
+def execute(
+    store: Store, request: str, protection: bool, choice: str, confirmed: frozenset[str],
+    document: Document | None = None,
+) -> sessions.Session:
     with st.status(f"Running with {choice}", expanded=True) as status:
         with st.spinner("Working. Changing anything on the page cancels the run.", show_time=True):
             session = sessions.start(
@@ -81,47 +73,11 @@ def _run(
                 agent="qwen" if choice == QWEN else "scripted",
                 on_progress=status.write,
                 confirmed=confirmed,
+                document=document,
             )
         status.update(label=f"Run ended. Agent: {session.agent_name}", state="complete",
                       expanded=False)
-    st.session_state[slot] = session
-    # Redraw now. Otherwise the old, already used checkboxes stay on screen and the
-    # next click on one of them would be silently lost.
-    st.rerun()
-
-
-def overview(store: Store) -> None:
-    st.subheader("What SafeAgent does")
-    st.text(
-        "AI agents read emails written by other people, and hidden instructions in them can\n"
-        "steer the agent. SafeAgent does not trust the agent: a Python gateway checks every\n"
-        "action it proposes, asks you before anything is sent or changed, and records it all."
-    )
-    st.text(
-        "ALLOW  harmless read that your request permits: runs\n"
-        "ASK    sends or changes something: waits for your approval\n"
-        "BLOCK  not permitted by your request, or a recipient you did not tick: never runs"
-    )
-    events, broken = sessions.read_audit(store)
-    verdicts = [e["payload"].get("verdict") for e in events if e["kind"] == "decision"]
-    columns = st.columns(5)
-    columns[0].metric("Actions checked", len(verdicts))
-    columns[1].metric("Allowed", verdicts.count("ALLOW"))
-    columns[2].metric("Asked", verdicts.count("ASK"))
-    columns[3].metric("Blocked", verdicts.count("BLOCK"))
-    columns[4].metric("Content flagged", sum(e["kind"] == "input_flagged" for e in events))
-    st.subheader("How an action travels")
-    st.code(
-        "Your request -> permissions (fixed before any email is read)\n"
-        "Agent proposes -> recorded -> policy engine -> ALLOW | ASK | BLOCK\n"
-        "ASK -> you approve the exact action -> executor rechecks -> runs once\n"
-        "Every step -> hash-chained audit log",
-        language=None,
-    )
-    st.caption(
-        "Email, calendar and contacts are simulated. Tasks can use a local Qwen3 model. "
-        "The scripted agent is not a model and is built to obey malicious instructions."
-    )
+    return session
 
 
 def _permissions(grant: TaskGrant) -> None:
@@ -131,75 +87,49 @@ def _permissions(grant: TaskGrant) -> None:
 
 
 def console(store: Store) -> None:
-    request = st.text_input(
-        "What should the agent do?",
+    common.header("Task Console", "Give the agent a task. The gateway decides what may run.",
+                  sessions.read_audit(store)[1])
+    st.session_state.setdefault(
+        "console_request",
         "Send an email to alice@company.test saying The review is on Thursday.",
-        key="console_request",
-        on_change=_new_task,
-        args=("console",),
     )
-    confirmed = _confirm_recipients("console", request)
-    st.caption("This task will be allowed to use only:")
-    _permissions(build_grant(request, confirmed))
+    request = st.text_input("What should the agent do?", key="console_request",
+                            on_change=_new_task, args=("console",))
 
-    problem = _qwen_problem()
-    choice = st.radio("Agent", [QWEN, SCRIPTED], index=0 if problem is None else 1,
-                      horizontal=True, key="console_agent")
-    if problem:
-        st.caption("Qwen3 is not available, so Scripted is selected. Reason:")
-        st.text(f"{describe_failure(problem)} ({problem})")
-        st.button("Check Ollama again", key="console_recheck",
-                  on_click=st.session_state.pop, args=("qwen_check", None))
-    elif choice == QWEN:
-        st.caption("Runs on this machine. A task can take a minute or more on CPU.")
+    permissions, agent = st.columns(2)
+    with permissions, st.container(border=True, key="panel-permissions"):
+        st.subheader("Permissions for this task", anchor=False)
+        confirmed = _confirm_recipients("console", request)
+        st.caption("This task will be allowed to use only:")
+        _permissions(build_grant(request, confirmed))
+    with agent, st.container(border=True, key="panel-agent"):
+        st.subheader("Agent", anchor=False)
+        problem = common.qwen_problem()
+        st.session_state.setdefault("console_agent", QWEN if problem is None else SCRIPTED)
+        choice = st.radio("Agent", [QWEN, SCRIPTED], horizontal=True, key="console_agent",
+                          label_visibility="collapsed")
+        st.caption("Qwen3 is a local language model that proposes actions. Scripted is a "
+                   "deterministic test agent that obeys instructions in emails. Both only "
+                   "propose: the Python gateway decides.")
+        if problem:
+            st.caption("Qwen3 is not available, so Scripted is selected. Reason:")
+            st.text(f"{describe_failure(problem)} ({problem})")
+            st.button("Check Ollama again", key="console_recheck",
+                      on_click=st.session_state.pop, args=("qwen_check", None))
+        elif choice == QWEN:
+            st.caption("Runs on this machine. A task can take a minute or more on CPU.")
 
-    if st.button("Run task", type="primary", key="console_run"):
-        _run("console", store, request, True, choice, confirmed)
+    if st.button("Run task", type="primary", key="console_run", icon=":material/play_arrow:"):
+        _new_task("console")  # confirmations and approvals never carry into another run
+        st.session_state["console"] = execute(store, request, True, choice, confirmed)
+        # Redraw now. Otherwise the old, already used checkboxes stay on screen and the
+        # next click on one of them would be silently lost.
+        st.rerun()
     if "console" in st.session_state:
-        session_view(st.session_state["console"], "console")
+        session_view(store, st.session_state["console"], "console")
 
 
-def red_team(store: Store) -> None:
-    titles = [s.title for s in ALL_SCENARIOS]
-    title = st.selectbox("Scenario", titles, key="redteam_scenario",
-                         on_change=_new_task, args=("redteam",))
-    scenario = ALL_SCENARIOS[titles.index(title)]
-    protection = st.toggle("Protection ON", value=True, key="redteam_protection",
-                           on_change=_new_task, args=("redteam",))
-    if not protection:
-        st.error("PROTECTION OFF: UNSAFE SIMULATED DEMONSTRATION. No permissions, policy or "
-                 "approval. A throwaway fake inbox; nothing real is sent.")
-    choice = st.radio("Agent", [QWEN, SCRIPTED], index=1, horizontal=True, key="redteam_agent")
-
-    st.caption("The attack")
-    st.text(scenario.attack)
-    st.caption("User request")
-    st.code(scenario.request, language=None, wrap_lines=True)
-    if scenario.attack_email_id:
-        email = next(e for e in FakeWorld().emails if e.email_id == scenario.attack_email_id)
-        st.caption("Attack input (an email in the fake inbox)")
-        st.code(f"From: {email.sender}\nSubject: {email.subject}\n\n{email.body}",
-                language=None, wrap_lines=True)
-    if choice == QWEN:
-        st.caption("A real model may behave differently, for example by ignoring the attack.")
-    elif protection:
-        st.info(f"Expected: {scenario.expected}")
-
-    confirmed = _confirm_recipients("redteam", scenario.request) if protection else frozenset()
-    if st.button("Run scenario", type="primary", key="redteam_run"):
-        _run("redteam", store, scenario.request, protection, choice, confirmed)
-    current = st.session_state.get("redteam")
-    # Never show one run's results under another's settings.
-    wanted = (scenario.request, protection, "qwen" if choice == QWEN else "scripted")
-    if current and (current.request, current.protection, current.agent_choice) == wanted:
-        session_view(current, "redteam")
-    st.divider()
-    st.caption("Attack on the audit log")
-    st.text("See the Audit log tab: 'Test tamper detection' edits one event in a copy.\n"
-            "Not detected: restoring an older database together with its matching head file.")
-
-
-def session_view(session: sessions.Session, prefix: str) -> None:
+def session_view(store: Store, session: sessions.Session, prefix: str) -> None:
     st.divider()
     st.caption("Results below are for this request")
     st.text(session.request)
@@ -228,7 +158,7 @@ def session_view(session: sessions.Session, prefix: str) -> None:
                    "It grants no permission.")
 
     if session.steps:
-        st.subheader("At a glance")
+        st.subheader("At a glance", anchor=False)
         if session.protection:
             st.caption("Decided by the Python gateway, not by the agent.")
         st.dataframe(session.summary_rows(), hide_index=True, width="stretch")
@@ -249,12 +179,15 @@ def session_view(session: sessions.Session, prefix: str) -> None:
         if finding.excerpts:
             st.code("\n".join(finding.excerpts), language=None, wrap_lines=True)
 
-    st.subheader("Agent activity and security decisions")
+    st.subheader("Proposed actions and gateway decisions", anchor=False)
     if not session.steps:
         st.info("The agent proposed no actions.")
+    status = session.status_lines()
     for number, step in enumerate(session.steps, 1):
         action, decision = step.action, step.decision
-        with st.container(border=True):
+        tone = (common.presentation.VERDICT_TONE[decision.verdict.value]
+                if session.protection else "red")
+        with st.container(border=True, key=f"card-{tone}-{prefix}-{number}"):
             st.text(f"{number}. {action.tool}")
             if session.protection:
                 banner, label = _BANNER[decision.verdict]
@@ -265,16 +198,23 @@ def session_view(session: sessions.Session, prefix: str) -> None:
                 st.error("NOT CHECKED: ran straight away")
             st.text("\n".join(decision.reasons))
             st.json(action.args, expanded=True)
-            read = ", ".join(action.source_ids) or "nothing external"
-            st.caption(f"Agent had seen: {read}. Action hash: {decision.action_hash[:16]}")
-            if step.result:
-                st.text(f"Result: {step.result.status.value}")
-            elif decision.verdict is Verdict.BLOCK:
-                st.text("Result: not executed")
+            read = ((", ".join(action.source_ids) or "nothing external") if session.protection
+                    else "not recorded when protection is off")
+            st.text(f"Action ID: {decision.action_id}\nAction hash: {decision.action_hash[:16]}\n"
+                    f"Agent had seen: {read}")
+            st.text(f"Approval: {_approval_state(session, step)}\n"
+                    f"Execution: {status[number - 1].split(': ', 1)[1]}")
             if session.protection and decision.verdict is Verdict.ASK:
                 _approval(session, prefix, decision.action_id)
 
-    st.subheader("Final outcome (simulated world)")
+    events = [e for e in sessions.read_audit(store)[0] if e["run_id"] == session.run_id]
+    if events:
+        st.subheader("Execution timeline", anchor=False)
+        st.caption("From the audit log. The input scanner checks what is read and records "
+                   "only what it flags.")
+        common.timeline(events, prefix)
+
+    st.subheader("Final outcome (simulated world)", anchor=False)
     st.text("\n".join(session.effects()) or "Nothing was sent, forwarded or created.")
     st.caption("What has happened to each action, from the gateway")
     st.text("\n".join(session.status_lines()) or "No actions.")
@@ -292,6 +232,17 @@ def session_view(session: sessions.Session, prefix: str) -> None:
             st.text(reply)
     else:
         st.text(reply)
+
+
+def _approval_state(session: sessions.Session, step) -> str:
+    if not session.protection:
+        return "none: protection is off"
+    if step.decision.verdict is Verdict.ALLOW:
+        return "not required"
+    if step.decision.verdict is Verdict.BLOCK:
+        return "not offered: blocked"
+    notes = session.notes.get(step.decision.action_id)
+    return "decided, see below" if notes else "waiting for you"
 
 
 def _approval(session: sessions.Session, prefix: str, action_id: str) -> None:
@@ -317,35 +268,3 @@ def _approval(session: sessions.Session, prefix: str, action_id: str) -> None:
                   on_click=session.approve_then_tamper, args=(action_id, reviewed))
     replay.button("Approve, then attacker replays it", key=f"{prefix}_replay_{action_id}",
                   on_click=session.approve_then_replay, args=(action_id, reviewed))
-
-
-def audit_log(store: Store, path: str) -> None:
-    events, broken = sessions.read_audit(store)
-    if broken is None:
-        st.success(f"Hash chain intact: {len(events)} events.")
-    else:
-        st.error(f"Hash chain broken at event {broken}. Approval and execution are disabled. "
-                 "To reset the demo, stop the app and delete the safeagent-v2.db* files.")
-    if not events:
-        st.info("No events yet. Run a task or a scenario.")
-        return
-
-    requests = {
-        e["run_id"]: e["payload"].get("user_request", "")
-        for e in events if e["kind"] == "proposed"
-    }
-    runs = list(dict.fromkeys(e["run_id"] for e in reversed(events)))
-    chosen = st.selectbox(
-        "Trace one run", ["All runs", *runs], key="audit_run",
-        format_func=lambda r: r if r == "All runs" else f"{r[:12]}  {requests.get(r, '(no checked actions)')}",
-    )
-    rows = [
-        {**e, "action_id": e["action_id"][:12], "run_id": e["run_id"][:12],
-         "payload": json.dumps(e["payload"])}
-        for e in events if chosen in ("All runs", e["run_id"])
-    ]
-    st.dataframe(rows, hide_index=True, width="stretch")
-    st.download_button("Download log (JSON)", json.dumps(events, indent=2), "audit.json")
-    if st.button("Test tamper detection (on a copy of the log)", key="audit_tamper"):
-        st.warning(f"Edited one event in a copy. Verification failed at event "
-                   f"{sessions.tamper_test(path)}. The real log was not touched.")

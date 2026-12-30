@@ -32,13 +32,28 @@ def _records(output: JsonValue) -> Iterator[tuple[str, str]]:
         yield source, text
 
 
-def run_task(gateway: SecurityGateway, agent: Agent, grant: TaskGrant) -> RunResult:
-    """Run until the agent stops. Actions needing approval are left pending."""
+def run_task(
+    gateway: SecurityGateway,
+    agent: Agent,
+    grant: TaskGrant,
+    documents: tuple[tuple[str, str], ...] = (),
+) -> RunResult:
+    """Run until the agent stops. Actions needing approval are left pending.
+
+    `documents` are (source id, text) pairs the agent has been handed. They are
+    scanned and counted as read; they never change the grant.
+    """
     steps: list[ActionStep] = []
     findings: dict[str, InputFinding] = {}
     seen: list[str] = []
     message = ""
     try:
+        for source, text in documents:
+            seen.append(source)
+            finding = scan(source, text)
+            if finding.flagged:
+                findings[source] = finding
+                gateway.record_finding(grant.run_id, "", finding)
         for _ in range(MAX_STEPS):
             proposal = agent.next_action(grant.run_id, grant.user_request, tuple(steps))
             if proposal is None:

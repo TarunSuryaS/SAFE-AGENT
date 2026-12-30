@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from conftest import start_confirmed, tick
+from conftest import goto, start_confirmed, tick
 from streamlit.testing.v1 import AppTest
 
 from redteam import session as sessions
@@ -44,7 +44,8 @@ def model(monkeypatch):
 @pytest.fixture
 def open_app(tmp_path, monkeypatch):
     monkeypatch.setenv("SAFEAGENT_DB", str(tmp_path / "ui.db"))
-    return lambda: AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+    return lambda: goto(AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run(),
+                        "console")
 
 
 def click(app, key):
@@ -69,6 +70,7 @@ def test_without_ollama_scripted_is_selected_with_the_reason(open_app):
 def test_with_ollama_qwen_is_the_default_and_red_team_stays_scripted(open_app, model):
     app = open_app()
     assert app.radio(key="console_agent").value == QWEN
+    goto(app, "redteam")
     assert app.radio(key="redteam_agent").value == SCRIPTED
 
 

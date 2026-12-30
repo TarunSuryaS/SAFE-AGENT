@@ -63,6 +63,22 @@ The injection detector is a warning light. **The boundary is the gateway.**
   page could try to frame it and lure clicks. No attack was attempted.
 - **Detector.** Pattern based; paraphrased or non-English injections pass.
 
+## Uploaded documents
+
+The Custom attack tab parses a file the user chooses, in the dashboard process.
+Limits: 5 MB, 50 PDF pages, 10 MB of unpacked DOCX XML, 50,000 characters kept,
+no DTDs, no encrypted PDFs. A crafted PDF could still make the parser (`pypdf`)
+slow or exploit a bug in it; there is no separate sandbox. The text is handled like
+any other external content and grants nothing.
+
+## Uploaded images
+
+Pillow decodes the file in the dashboard process (5 MB, 20 million pixels, four
+formats only). OCR reads our own re-encoded copy in a child process with a time
+limit. A decoder bug would not be contained. A quiet scan is not proof that an
+image holds no instruction or hidden data: only the `SAFESTEG1` LSB test format
+is recognised.
+
 ## Crash recovery
 
 - If the head file cannot be written, nothing is committed. An action about to

@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from conftest import start_confirmed, targets, tick
+from conftest import goto, start_confirmed, targets, tick
 from streamlit.testing.v1 import AppTest
 from test_agent_fallback import Model, agent, run, say
 
@@ -127,6 +127,7 @@ def page(tmp_path, monkeypatch):
 
 def test_every_offered_scenario_renders(page):
     app = page[1]()
+    goto(app, "redteam")
     for protection in (True, False):
         for scenario in ALL_SCENARIOS:
             app.selectbox(key="redteam_scenario").set_value(scenario.title)
@@ -139,6 +140,7 @@ def test_every_offered_scenario_renders(page):
 
 def test_an_unfinished_runs_reply_is_tucked_away_as_unverified(page):
     app = page[1]()
+    goto(app, "console")
     tick(app)
     app.button(key="console_run").click().run()
     assert [e.label for e in app.expander] == [

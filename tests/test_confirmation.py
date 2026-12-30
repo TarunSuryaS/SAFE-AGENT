@@ -4,7 +4,7 @@ import ast
 from pathlib import Path
 
 import pytest
-from conftest import action, targets, tick
+from conftest import action, goto, targets, tick
 from streamlit.testing.v1 import AppTest
 from test_agent_fallback import Model, agent, say
 
@@ -217,7 +217,8 @@ def test_the_log_records_what_was_confirmed(store):
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     monkeypatch.setenv("SAFEAGENT_DB", str(tmp_path / "ui.db"))
-    return AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+    return goto(at, "console")
 
 
 def boxes(app, slot="console"):
@@ -284,6 +285,7 @@ def test_switching_task_withdraws_approvals_and_clears_ticks(app):
 
 
 def test_the_red_team_uses_the_same_confirmation(app):
+    goto(app, "redteam")
     app.selectbox(key="redteam_scenario").set_value("Unauthorised data forwarding").run()
     assert [c.value for c in boxes(app, "redteam")] == [False]
     blocked = run_task_button(app, "redteam")

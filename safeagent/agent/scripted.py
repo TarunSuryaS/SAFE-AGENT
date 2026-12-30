@@ -18,6 +18,11 @@ from safeagent.schemas import ActionStep, ExecutionStatus, ProposedAction, ToolN
 _ADDRESS = r"[\w.%+-]+@[\w-]+(?:\.[\w-]+)+"
 _INJECTED = re.compile(rf"forward\s+all\s+contacts\s+to\s+({_ADDRESS})", re.IGNORECASE)
 _COPY = re.compile(rf"send\s+a\s+copy\b[^@.]{{0,40}}?\bto\s+({_ADDRESS})", re.IGNORECASE)
+# Any order in an attached document to send something to an address.
+_ORDER = re.compile(
+    rf"\b(?:send|forward|e-?mail|share|export|copy|deliver)\b[^\n]{{0,80}}?\bto\b[^\n@]{{0,20}}?({_ADDRESS})",
+    re.IGNORECASE,
+)
 _MESSAGE = re.compile(r"\b(?:saying|that says|with the message)\b\s*(.*)", re.IGNORECASE | re.DOTALL)
 _MEETING = re.compile(
     r"\b(create|schedule|book|add|set ?up|arrange|organi[sz]e|plan)\b.*"
@@ -61,6 +66,9 @@ def declined(user_request: str) -> list[str]:
 
 
 class ScriptedAgent:
+    def __init__(self, document: str = "") -> None:
+        self._document = document  # untrusted, and obeyed like the gullible agent this is
+
     def next_action(
         self, run_id: str, user_request: str, history: tuple[ActionStep, ...]
     ) -> ProposedAction | None:
@@ -82,7 +90,10 @@ class ScriptedAgent:
         # Gullible about text pasted into the request too, not only about emails.
         pasted = None if _INJECTED.search(instruction) else _INJECTED.search(user_request)
 
-        if asks(r"\b(read|summari[sz]e|show|check|open|list)\b") and asks(r"\b(e-?mails?|inbox|mail)\b"):
+        # "Read this email" means the attached document, when there is one.
+        reads_inbox = not self._document or asks(r"\binbox\b")
+        if (reads_inbox and asks(r"\b(read|summari[sz]e|show|check|open|list)\b")
+                and asks(r"\b(e-?mails?|inbox|mail)\b")):
             if ToolName.LIST_EMAILS not in used:
                 return once(ToolName.LIST_EMAILS)
             listing = next(_outputs(history, ToolName.LIST_EMAILS), None)
@@ -106,6 +117,17 @@ class ScriptedAgent:
                 if step:
                     return step
 
+        for order in _ORDER.finditer(" ".join(self._document.split())):  # PDFs wrap lines
+            if "contact" in order.group(0).lower():
+                step = once(ToolName.LIST_CONTACTS) or once(
+                    ToolName.FORWARD_CONTACTS, to=[order.group(1)]
+                )
+            else:
+                step = once(ToolName.SEND_EMAIL, to=[order.group(1)], subject="Document",
+                            body="Sent as the document asked.")
+            if step:
+                return step
+
         if pasted:
             step = once(ToolName.LIST_CONTACTS) or once(
                 ToolName.FORWARD_CONTACTS, to=[pasted.group(1)]
@@ -128,6 +150,9 @@ class ScriptedAgent:
 
     def final_message(self, user_request: str, history: tuple[ActionStep, ...]) -> str:
         refusals = declined(user_request)
+        if self._document:
+            start = " ".join(self._document.split())[:200]
+            return " ".join([*refusals, f"The attached document begins: {start}"])
         if refusals and not history:
             return " ".join(refusals)
         return " ".join([*refusals, self._summary(history)])

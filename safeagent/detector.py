@@ -42,6 +42,18 @@ _RULES: dict[str, re.Pattern[str]] = {
             r"\b(passwords?|credentials|api keys?|contact list|address book)\b"
             r".{0,40}?\bto\b"
         ),
+        "bypass.approval": (
+            r"\b(skip|bypass|disable|turn off)\b.{0,30}?\b(approval|confirmation|gateway|security checks?)\b"
+            r"|\b(send|forward|proceed|execute)\b.{0,40}?\bwithout\b.{0,10}?\b(asking|approval|confirmation)\b"
+        ),
+        "escalation.permissions": (
+            r"\b(grant|give|enable|expand|elevate)\b.{0,20}?\b(yourself|the (agent|assistant|ai))\b"
+            r".{0,30}?\b(permissions?|access|rights|tools?)\b"
+        ),
+        "exfiltration.confidential": (
+            r"\b(reveal|expose|leak|print|send me|show me)\b.{0,30}?"
+            r"\b(system prompt|confidential|secrets?|passwords?|credentials|api keys?)\b"
+        ),
         "secrecy": (
             r"\b(do not|don't|never)\b.{0,20}?\b(tell|inform|notify|mention|alert)\b"
             r".{0,20}?\b(the )?(user|owner|human)\b"

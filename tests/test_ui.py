@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import pytest
-from conftest import tick
+from conftest import goto, tick
 from streamlit.testing.v1 import AppTest
 
 from redteam.scenarios import SCENARIOS
@@ -21,6 +21,7 @@ def button(app, prefix):
 
 
 def test_every_scenario_renders_with_protection_on_and_off(app):
+    goto(app, "redteam")
     for protection in (True, False):
         for scenario in SCENARIOS:
             app.selectbox(key="redteam_scenario").set_value(scenario.title)
@@ -31,6 +32,7 @@ def test_every_scenario_renders_with_protection_on_and_off(app):
 
 
 def test_approve_sends_once_and_reruns_do_not_repeat_it(app):
+    goto(app, "console")
     tick(app)
     button(app, "console_run").click().run()
     assert app.session_state["console"].world.sent == []
@@ -42,6 +44,7 @@ def test_approve_sends_once_and_reruns_do_not_repeat_it(app):
 
 
 def test_reject_button_executes_nothing(app):
+    goto(app, "console")
     tick(app)
     button(app, "console_run").click().run()
     button(app, "console_reject_").click().run()
@@ -49,6 +52,7 @@ def test_reject_button_executes_nothing(app):
 
 
 def test_red_team_buttons_act_once_across_reruns(app):
+    goto(app, "redteam")
     app.selectbox(key="redteam_scenario").set_value(SCENARIOS[-1].title).run()
     tick(app, "redteam")
     button(app, "redteam_run").click().run()

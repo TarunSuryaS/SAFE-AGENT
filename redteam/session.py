@@ -7,8 +7,10 @@ import sqlite3
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
+from redteam.documents import Document
 from redteam.unprotected import run_unprotected
 from safeagent import audit
 from safeagent.agent.fallback import FallbackAgent
@@ -19,7 +21,7 @@ from safeagent.detector import scan
 from safeagent.executor import Services
 from safeagent.gateway import SecurityGateway
 from safeagent.permissions import build_grant, instruction_part
-from safeagent.schemas import ActionStep, InputFinding, TaskGrant, Verdict, new_id
+from safeagent.schemas import ActionStep, InputFinding, TaskGrant, Verdict, new_id, utcnow
 from safeagent.services.fake import (
     FakeCalendarService,
     FakeContactService,
@@ -49,6 +51,8 @@ class Session:
     fallback_reason: str | None = None
     stop_reason: str | None = None
     failure_detail: str = ""
+    run_id: str = ""
+    document: Document | None = None
 
     def summary_rows(self) -> list[dict[str, str]]:
         """One row per action: proposed, decided, executed or not, and why."""
@@ -205,6 +209,7 @@ def start(
     agent: str = "scripted",
     on_progress: Callable[[str], None] | None = None,
     confirmed: frozenset[str] = frozenset(),
+    document: Document | None = None,
 ) -> Session:
     """`confirmed` is what the person ticked for this task, and only that."""
     world = FakeWorld()
@@ -213,16 +218,18 @@ def start(
     grant = build_grant(request, confirmed) if protection else None
     run_id = grant.run_id if grant else new_id("sim")
 
-    chosen = ScriptedAgent()
+    content = document.text if document else ""
+    chosen = ScriptedAgent(content)
     if agent == "qwen":
         chosen = FallbackAgent(
-            OllamaAgent(OllamaClient(), on_progress=on_progress),
-            ScriptedAgent(),
+            OllamaAgent(OllamaClient(), on_progress=on_progress, document=content),
+            ScriptedAgent(content),
             lambda kind, detail: gateway.record_agent_event(run_id, kind, detail),
         )
 
     if grant:
-        run = run_task(gateway, chosen, grant)
+        attached = ((f"document:{document.name}", content),) if document else ()
+        run = run_task(gateway, chosen, grant, attached)
         session = Session(request, True, world, gateway, run.steps, run.findings,
                           run.message, run.grant)
     else:
@@ -232,6 +239,8 @@ def start(
         session = Session(request, False, unsafe_world, gateway, steps, message=message)
 
     session.agent_choice = agent
+    session.document = document
+    session.run_id = run_id
     if isinstance(chosen, FallbackAgent):
         session.agent_name = "Scripted agent" if chosen.used_fallback else chosen.active_name
         session.fallback_reason = chosen.failure_reason if chosen.used_fallback else None
@@ -243,6 +252,14 @@ def start(
 def read_audit(store: Store) -> tuple[list[dict], int | None]:
     with store.transaction() as conn:
         return audit.events(conn), audit.first_broken_event(conn)
+
+
+def pending_approvals(store: Store, now: datetime | None = None) -> int:
+    """Unexpired approval requests in the database, from any browser session."""
+    now = now or utcnow()
+    with store.transaction() as conn:
+        rows = conn.execute("SELECT expires_at FROM actions WHERE status = 'pending'").fetchall()
+    return sum(datetime.fromisoformat(row["expires_at"]) > now for row in rows)
 
 
 def tamper_test(store_path: str | Path) -> int | None:
